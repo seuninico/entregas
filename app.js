@@ -161,6 +161,7 @@
     dados = { rotas, entregas, motivos, atualizado_em: agoraISO() };
     for (const a of fila) aplicar(a); // o que ainda não subiu continua aparecendo como feito
     salvarDados();
+    setTimeout(guardarDanfes, 2000);
   }
 
   /* ---------- fila de envio ---------- */
@@ -304,6 +305,46 @@
   function caminhoFoto(rotaId, nome) {
     const m = ls.get("motorista", {});
     return `${m.cod_parceiro}/${rotaId}/${nome}-${Date.now()}.jpg`;
+  }
+
+  /* ---------- PDF da nota (DANFE) ---------- */
+  async function baixarDanfe(e) {
+    const chave = "danfe:" + e.danfe_arquivo;
+    let blob = await fotoLer(chave).catch(() => null);
+    if (blob) return blob;
+    await garantirToken();
+    let r;
+    try { r = await fetch(`${C.SUPABASE_URL}/storage/v1/object/notas/${e.danfe_arquivo}`, { headers: { apikey: C.SUPABASE_KEY, Authorization: "Bearer " + sessao.access_token } }); }
+    catch (x) { throw new ErroRede("Sem conexão"); }
+    if (!r.ok) throw new ErroServidor("PDF não encontrado", r.status);
+    blob = await r.blob();
+    await fotoGuardar(chave, blob).catch(() => { });
+    return blob;
+  }
+  async function abrirDanfe(e, botao) {
+    const txt = botao.textContent; botao.disabled = true; botao.textContent = "Abrindo…";
+    try {
+      const blob = await baixarDanfe(e);
+      const url = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+      const a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener"; a.download = docNome(e).replace(/\s+/g, "-") + ".pdf";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (x) { aviso(x instanceof ErroRede ? "Sem sinal e o PDF ainda não foi baixado neste celular." : "Não foi possível abrir o PDF: " + x.message, 5000); }
+    finally { botao.disabled = false; botao.textContent = txt; }
+  }
+  // Baixa os PDFs das rotas abertas para funcionar sem sinal
+  let baixandoPdfs = false;
+  async function guardarDanfes() {
+    if (baixandoPdfs || !sessao || !online()) return;
+    baixandoPdfs = true;
+    try {
+      const abertas = new Set(dados.rotas.filter(r => !r.concluida_em).map(r => r.id));
+      for (const e of Object.values(dados.entregas)) {
+        if (!e.danfe_arquivo || !abertas.has(e.rota_id)) continue;
+        try { await baixarDanfe(e); } catch (x) { if (x instanceof ErroRede) break; }
+      }
+    } finally { baixandoPdfs = false; }
   }
 
   /* ---------- telas ---------- */
@@ -502,6 +543,7 @@
         ${rec && !encerrada(e) ? `<div class="receber">À VISTA: receber ${reais(e.valor)} do cliente na entrega</div>` : ""}
         ${rec && encerrada(e) ? `<p class="sub">${e.pagamento_recebido ? "Valor recebido ✓" : "Valor NÃO recebido"}</p>` : ""}
         ${e.observacao ? `<div class="obs">${esc(e.observacao)}</div>` : ""}
+        ${e.danfe_arquivo ? `<button class="btn sec b-pdf" data-nunota="${e.nunota}">Ver nota (PDF)</button>` : ""}
         ${e.motivo_devolucao ? `<p><b>Motivo:</b> ${esc(e.motivo_devolucao)}</p>` : ""}
         <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
         ${!encerrada(e) && !bloqueada ? `<div class="dupla">
@@ -524,6 +566,7 @@
       <h2>${p.docs.length} documento(s) nesta parada</h2>
       ${p.docs.map(doc).join("")}
       `;
+    $$(".b-pdf").forEach(b => b.onclick = () => abrirDanfe(dados.entregas[b.dataset.nunota], b));
   }
 
   // campo de foto reutilizável
