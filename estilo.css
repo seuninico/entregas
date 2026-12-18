@@ -62,3 +62,5 @@ input:focus,textarea:focus,button:focus-visible{outline:3px solid #9db6ec;outlin
 .feito{opacity:.75}
 .secao-titulo{display:flex;justify-content:space-between;align-items:baseline}
 @media (prefers-reduced-motion:no-preference){.btn,.cartao{transition:background .12s}}
+.ok-txt{color:var(--verde);font-weight:600;font-size:14px;margin:6px 0}
+.aviso-txt{color:var(--lar);font-weight:600;font-size:14px;margin:6px 0}

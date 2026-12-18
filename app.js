@@ -169,6 +169,7 @@
     for (const a of fila) aplicar(a); // o que ainda não subiu continua aparecendo como feito
     salvarDados();
     setTimeout(guardarDanfes, 2000);
+    if (window.Canhoto && dados.rotas.some(r => !r.concluida_em)) setTimeout(() => window.Canhoto.iniciar().catch(() => { }), 8000);
   }
 
   /* ---------- fila de envio ---------- */
@@ -591,7 +592,7 @@
   function campoFoto(id, rotulo) {
     return `<label class="foto" id="lf-${id}"><span>${rotulo}</span><input type="file" accept="image/*" capture="environment" id="${id}"></label>`;
   }
-  function ligarFoto(id) {
+  function ligarFoto(id, aoMudar) {
     const inp = $("#" + id); if (!inp) return;
     inp.addEventListener("change", async () => {
       const f = inp.files && inp.files[0]; if (!f) return;
@@ -600,7 +601,37 @@
       const l = $("#lf-" + id);
       const url = URL.createObjectURL(blob);
       l.querySelector("span").innerHTML = `<img src="${url}" alt="Foto tirada">Tirar outra foto`;
+      if (aoMudar) aoMudar(blob);
     });
+  }
+
+  /* Conferência do número da NF no canhoto (leitura no próprio celular, ocr.js) */
+  function conferidor(elId, docsFn) {
+    let rodada = 0;
+    const res = {}; // nunota -> confere | nao_confere | nao_lido
+    async function rodar(blob) {
+      const el = $("#" + elId); if (!el || !blob) return;
+      const docs = docsFn().filter(d => d.tipo === "nota" && d.numnota);
+      docs.forEach(d => { delete res[d.nunota]; });
+      if (!docs.length || !window.Canhoto) { el.textContent = ""; return; }
+      const minha = ++rodada;
+      el.className = "sub"; el.textContent = "Conferindo o número da NF na foto…";
+      let r;
+      try { r = await window.Canhoto.conferir(blob, docs.map(d => d.numnota)); }
+      catch (x) { r = null; }
+      if (minha !== rodada) return;
+      if (!r) {
+        docs.forEach(d => { res[d.nunota] = "nao_lido"; });
+        el.className = "sub"; el.textContent = "Conferência do número indisponível agora (precisa ter aberto o app com sinal uma vez). Pode confirmar.";
+        return;
+      }
+      docs.forEach(d => { res[d.nunota] = r.achados.includes(Number(d.numnota)) ? "confere" : (r.lido ? "nao_confere" : "nao_lido"); });
+      const falta = docs.filter(d => res[d.nunota] !== "confere");
+      if (!falta.length) { el.className = "ok-txt"; el.textContent = "✓ Número conferido na foto: " + docs.map(docNome).join(", "); }
+      else if (!r.lido) { el.className = "aviso-txt"; el.textContent = "Não consegui ler a foto. Se ela estiver nítida, pode confirmar; senão, tire outra mais de perto."; }
+      else { el.className = "aviso-txt"; el.textContent = "⚠ Não achei o número " + falta.map(docNome).join(", ") + " nesta foto. Confira se é o canhoto certo. Se for, tire outra foto mais de perto ou confirme assim mesmo."; }
+    }
+    return { rodar, res, ocupado: () => false };
   }
   async function guardarFoto(rotaId, campo, nome) {
     const caminho = caminhoFoto(rotaId, nome);
@@ -624,6 +655,7 @@
       <h1>${docNome(e)}</h1><p class="sub">${esc(e.cliente)} · ${reais(e.valor)}</p>
       <h2>Foto do canhoto assinado</h2>
       ${campoFoto("f-canhoto", "Toque para fotografar o canhoto")}
+      <p id="conf-canhoto" class="sub"></p>
       <h2>Foto adicional <span class="sub">(opcional)</span></h2>
       ${campoFoto("f-extra", "Toque para tirar outra foto")}
       ${outros.length ? `<h2>Mesmo canhoto vale para:</h2><p class="sub">Marque só se o mesmo canhoto cobre estes documentos.</p>${outros.map(o => `<label class="opcao"><input type="checkbox" class="outro" value="${o.nunota}"><span>${docNome(o)} · ${reais(o.valor)}</span></label>`).join("")}` : ""}
@@ -631,19 +663,24 @@
         <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label>` : ""}
       <p id="erro" class="erro" hidden></p>
       <button class="btn verde" id="b-ok">Confirmar entrega</button>`;
-    ligarFoto("f-canhoto"); ligarFoto("f-extra"); marcarOpcoes();
+    const docsSel = () => [e].concat($$(".outro:checked").map(c => dados.entregas[c.value]));
+    const conf = conferidor("conf-canhoto", docsSel);
+    ligarFoto("f-canhoto", conf.rodar); ligarFoto("f-extra"); marcarOpcoes();
+    $$(".outro").forEach(c => c.addEventListener("change", () => conf.rodar(fotosTela["f-canhoto"])));
     $("#b-ok").onclick = async () => {
       const err = $("#erro"); err.hidden = true;
       if (!fotosTela["f-canhoto"]) { err.textContent = "Tire a foto do canhoto para confirmar."; err.hidden = false; return; }
       const docs = [e].concat($$(".outro:checked").map(c => dados.entregas[c.value]));
       const rec = $("#recebido") ? $("#recebido").checked : null;
+      const naoConfere = docs.filter(d => conf.res[d.nunota] === "nao_confere");
+      if (naoConfere.length && !confirm(`O número ${naoConfere.map(docNome).join(", ")} não apareceu na foto do canhoto. Confirmar a entrega assim mesmo?`)) return;
       if (docs.some(receberNoAto) && !rec && !confirm("Você NÃO marcou que recebeu o valor. Se o cliente não pagou, o certo é registrar Devolução por falta de pagamento. Confirmar a entrega assim mesmo?")) return;
       $("#b-ok").disabled = true;
       const foto = await guardarFoto(rotaId, "f-canhoto", (docs.length > 1 ? "parada" : e.nunota) + "-canhoto");
       const extra = fotosTela["f-extra"] ? await guardarFoto(rotaId, "f-extra", e.nunota + "-adicional") : null;
       const pos = await pegarPosicao(), q = agoraISO();
       docs.forEach((d, i) => enfileirar("registrar_entrega", Object.assign({
-        p_nunota: d.nunota, p_canhoto: foto.caminho, p_foto_adicional: d.nunota === e.nunota && extra ? extra.caminho : null,
+        p_nunota: d.nunota, p_canhoto: foto.caminho, p_canhoto_leitura: conf.res[d.nunota] || null, p_foto_adicional: d.nunota === e.nunota && extra ? extra.caminho : null,
         p_pagamento_recebido: receberNoAto(d) ? !!rec : null, p_quando: q
       }, pos), i === 0 ? [foto].concat(extra ? [extra] : []) : []));
       aviso(docs.length > 1 ? `${docs.length} documentos marcados como entregues.` : "Entrega registrada.");
@@ -675,13 +712,15 @@
       ${campoFoto("f-merc", "Toque para tirar a foto")}
       <h2 id="tit-canhoto">Foto do canhoto</h2>
       ${campoFoto("f-canhoto", "Toque para fotografar o canhoto")}
+      <p id="conf-canhoto" class="sub"></p>
       ${receberNoAto(e) ? `<div id="bloco-rec" hidden><div class="receber">À VISTA: receba o valor do que ficou com o cliente</div>
         <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label></div>` : ""}
       <label class="campo" for="obs">Observação (opcional)</label>
       <textarea id="obs" placeholder="Conte o que aconteceu"></textarea>
       <p id="erro" class="erro" hidden></p>
       <button class="btn lar" id="b-ok">Confirmar devolução</button>`;
-    ligarFoto("f-merc"); ligarFoto("f-canhoto"); marcarOpcoes();
+    const conf = conferidor("conf-canhoto", () => [e]);
+    ligarFoto("f-merc"); ligarFoto("f-canhoto", conf.rodar); marcarOpcoes();
     const tipo = () => ($("input[name=tipo]:checked") || {}).value;
     $$("input[name=tipo]").forEach(i => i.addEventListener("change", () => {
       $("#itens-dev").hidden = tipo() !== "parcial";
@@ -692,7 +731,7 @@
     function ajustarCanhoto() {
       const r = refazer();
       $("#bloco-rec") && ($("#bloco-rec").hidden = tipo() !== "parcial" || r);
-      $("#lf-f-canhoto").hidden = r;
+      $("#lf-f-canhoto").hidden = r; $("#conf-canhoto").hidden = r;
       $("#tit-canhoto").innerHTML = r ? "Canhoto: será o da nota nova" : tipo() === "parcial" ? "Foto do canhoto <span class=\"sub\">(obrigatória)</span>" : "Foto do canhoto <span class=\"sub\">(se o cliente assinou)</span>";
     }
     $("#refazer") && $("#refazer").addEventListener("change", ajustarCanhoto);
@@ -710,6 +749,8 @@
         if (!itens.length) return falha("Informe quanto voltou de pelo menos um item.");
         if (!refazer() && !fotosTela["f-canhoto"]) return falha("Na devolução parcial, tire a foto do canhoto.");
       }
+      if (!refazer() && fotosTela["f-canhoto"] && conf.res[e.nunota] === "nao_confere" &&
+          !confirm(`O número ${docNome(e)} não apareceu na foto do canhoto. Confirmar assim mesmo?`)) return;
       $("#b-ok").disabled = true;
       const fotos = [];
       let canhoto = null, merc = null;
@@ -720,7 +761,8 @@
         p_nunota: e.nunota, p_total: t === "total", p_motivo: motivo, p_itens: itens, p_foto: merc, p_canhoto: canhoto,
         p_observacao: $("#obs").value.trim() || null,
         p_pagamento_recebido: receberNoAto(e) && t === "parcial" && !refazer() ? !!($("#recebido") && $("#recebido").checked) : null,
-        p_quando: agoraISO(), p_refazer_nota: refazer()
+        p_quando: agoraISO(), p_refazer_nota: refazer(),
+        p_canhoto_leitura: canhoto ? (conf.res[e.nunota] || null) : null
       }, pos), fotos);
       aviso(refazer() ? "Registrado. Aguarde a nota nova nesta parada." : "Devolução registrada.");
       voltarDepois(rotaId, pid);
