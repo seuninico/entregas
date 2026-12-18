@@ -43,13 +43,28 @@
     return cv;
   }
 
-  // Números (só dígitos) que aparecem no texto; O e o viram 0, l e I viram 1 quando estão no meio de números
+  // Números (só dígitos) que aparecem no texto. A leitura pode trocar o ponto do "284.401" por
+  // vírgula, hífen, espaço etc., e trocar dígitos por letras parecidas (O->0, l->1, S->5, B->8...).
+  const LETRA_DIGITO = { O: "0", o: "0", D: "0", Q: "0", I: "1", l: "1", "|": "1", i: "1", Z: "2", z: "2",
+    A: "4", S: "5", s: "5", G: "6", b: "6", T: "7", B: "8", g: "9", q: "9" };
+  const SEP = ".,·'’`´\\-–:;_ ";
   function numerosDoTexto(texto) {
-    const viz = /[\d.]/;
-    const t = String(texto).replace(/[OoIl|]/g, (c, i, s) =>
-      (viz.test(s[i - 1] || "") || viz.test(s[i + 1] || "")) ? (/[Oo]/.test(c) ? "0" : "1") : c);
+    const ehDig = c => /\d/.test(c || "");
+    const lado = (s, i, dir) => { // há dígito desse lado (pulando separadores)?
+      for (let k = i + dir, n = 0; k >= 0 && k < s.length && n < 3; k += dir, n++) {
+        if (ehDig(s[k])) return true;
+        if (!SEP.includes(s[k])) return false;
+      }
+      return false;
+    };
+    // O/o/I/l/| basta ter dígito de um lado; as outras letras precisam de dígito dos dois lados
+    const viz = (s, i) => /[OoIl|]/.test(s[i]) ? (lado(s, i, -1) || lado(s, i, 1)) : (lado(s, i, -1) && lado(s, i, 1));
+    let t = String(texto);
+    for (let volta = 0; volta < 2; volta++) // 2 voltas: "4O1" e "2844O1" com letras seguidas
+      t = t.replace(/[ODQIl|iZzASsGbTBgq]/g, (c, i, s) => viz(s, i) ? LETRA_DIGITO[c] : c);
     const set = new Set();
-    (t.match(/\d[\d.\s,]*\d|\d/g) || []).forEach(x => {
+    const re = new RegExp("\\d(?:[\\d" + SEP.replace(/[\\\]\-]/g, "\\$&") + "]*\\d)?", "g");
+    (t.match(re) || []).forEach(x => {
       const d = x.replace(/\D/g, "");
       if (d.length >= 4) set.add(d);
       x.split(/\s+/).forEach(y => { const z = y.replace(/\D/g, ""); if (z.length >= 4) set.add(z); });
