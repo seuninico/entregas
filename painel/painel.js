@@ -1,0 +1,587 @@
+/* Painel da logística - Seu Ninico
+   JavaScript puro, sem bibliotecas. Lê os dados do Supabase com o login do gestor
+   (as regras do banco só liberam tudo para quem está na tabela "gestores"). */
+(function () {
+  "use strict";
+  const C = window.CONFIG;
+  const FUSO = "America/Sao_Paulo";
+  const MIN_PARADA = 40;            // rota parada: minutos sem encerrar entrega na mesma cidade
+  const CIDADE_SAIDA = "CONTAGEM";  // toda rota sai da Seu Ninico, em Contagem
+  const ATUALIZAR_MS = 60000;
+
+  /* ---------- utilidades ---------- */
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = v => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const nf = (n, d = 0, m = d) => Number(n || 0).toLocaleString("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: m });
+  const reais = n => n == null ? "R$ —" : "R$ " + nf(n, 2);
+  const kgFmt = n => Number(n || 0) >= 1000 ? nf(n / 1000, 1, 1) + " t" : nf(n, 0) + " kg";
+  const pct = (a, b) => b ? nf(100 * a / b, 0, 1) + "%" : "—";
+  const dataBR = d => { if (!d) return ""; const [a, m, dd] = String(d).slice(0, 10).split("-"); return `${dd}/${m}/${a.slice(2)}`; };
+  const horaBR = t => t ? new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: FUSO }) : "";
+  const diaHora = t => t ? new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: FUSO }) : "";
+  const isoSP = d => new Intl.DateTimeFormat("en-CA", { timeZone: FUSO, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  const hoje = () => isoSP(new Date());
+  const diasAtras = n => isoSP(new Date(Date.now() - n * 864e5));
+  const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+  const soDigitos = s => String(s || "").replace(/\D/g, "");
+  const minutos = ms => { const m = Math.round(ms / 60000); return m < 60 ? m + " min" : Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0"); };
+  const ls = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { } }
+  };
+  let avisoT;
+  function aviso(msg, ms = 4000) { const a = $("#aviso"); a.textContent = msg; a.hidden = false; clearTimeout(avisoT); avisoT = setTimeout(() => { a.hidden = true; }, ms); }
+
+  /* ---------- servidor ---------- */
+  let sessao = ls.get("painel_sessao", null);
+  class ErroApi extends Error { constructor(m, s) { super(m); this.status = s; } }
+
+  async function chamar(caminho, { metodo = "GET", corpo, cab = {}, semAuth = false, bruto = false } = {}) {
+    if (!semAuth) await garantirToken();
+    const h = Object.assign({ apikey: C.SUPABASE_KEY }, cab);
+    if (!semAuth) h.Authorization = "Bearer " + sessao.access_token;
+    if (corpo !== undefined) { h["Content-Type"] = "application/json"; corpo = JSON.stringify(corpo); }
+    let r;
+    try { r = await fetch(C.SUPABASE_URL + caminho, { method: metodo, headers: h, body: corpo }); }
+    catch (e) { throw new ErroApi("Sem conexão com o servidor.", 0); }
+    if (bruto) return r;
+    const txt = await r.text();
+    let j = null; try { j = txt ? JSON.parse(txt) : null; } catch (e) { }
+    if (!r.ok) {
+      const msg = (j && (j.message || j.msg || j.error_description || j.error)) || ("Erro " + r.status);
+      if (r.status === 401 && !semAuth) { sair(); }
+      throw new ErroApi(msg, r.status);
+    }
+    return j;
+  }
+  // busca todas as linhas, em páginas de 1000
+  async function todos(caminho) {
+    const out = [];
+    for (let de = 0; ; de += 1000) {
+      const r = await chamar(caminho, { bruto: true, cab: { "Range-Unit": "items", Range: `${de}-${de + 999}` } });
+      const txt = await r.text(); let j = null; try { j = JSON.parse(txt); } catch (e) { }
+      if (!r.ok) throw new ErroApi((j && j.message) || "Erro " + r.status, r.status);
+      out.push(...j);
+      if (j.length < 1000) break;
+    }
+    return out;
+  }
+  const rpc = (nome, args) => chamar("/rest/v1/rpc/" + nome, { metodo: "POST", corpo: args || {} });
+
+  function guardarSessao(s) {
+    sessao = { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || (Math.floor(Date.now() / 1000) + (s.expires_in || 3600)), email: (s.user && s.user.email) || (sessao && sessao.email) };
+    ls.set("painel_sessao", sessao);
+  }
+  let renovando = null;
+  async function garantirToken() {
+    if (!sessao) throw new ErroApi("Sessão encerrada", 401);
+    if (sessao.expires_at - 90 > Date.now() / 1000) return;
+    if (!renovando) renovando = (async () => {
+      try { guardarSessao(await chamar("/auth/v1/token?grant_type=refresh_token", { metodo: "POST", corpo: { refresh_token: sessao.refresh_token }, semAuth: true })); }
+      catch (e) { if (e.status) sair(); throw e; }
+      finally { renovando = null; }
+    })();
+    return renovando;
+  }
+  async function entrar(email, senha) {
+    let s;
+    try { s = await chamar("/auth/v1/token?grant_type=password", { metodo: "POST", corpo: { email: email.trim().toLowerCase(), password: senha }, semAuth: true }); }
+    catch (e) { throw new Error(e.status === 400 ? "E-mail ou senha incorretos." : e.message); }
+    guardarSessao(s);
+    const ok = await rpc("sou_gestor");
+    if (ok !== true) { sair(); throw new Error("Este login não tem acesso ao painel. Peça para cadastrarem você como gestor."); }
+  }
+  function sair() {
+    const s = sessao; sessao = null; ls.del("painel_sessao"); cache = {};
+    if (s) fetch(C.SUPABASE_URL + "/auth/v1/logout", { method: "POST", headers: { apikey: C.SUPABASE_KEY, Authorization: "Bearer " + s.access_token } }).catch(() => { });
+    mostrarLogin();
+  }
+
+  // link temporário para ver foto ou PDF guardado
+  async function linkArquivo(bucket, caminho) {
+    const j = await chamar(`/storage/v1/object/sign/${bucket}/${caminho.split("/").map(encodeURIComponent).join("/")}`, { metodo: "POST", corpo: { expiresIn: 3600 } });
+    const u = j.signedURL || j.signedUrl;
+    return C.SUPABASE_URL + "/storage/v1" + (u.startsWith("/") ? u : "/" + u);
+  }
+  async function verArquivo(bucket, caminho, pdf) {
+    try {
+      const url = await linkArquivo(bucket, caminho);
+      if (pdf) { window.open(url, "_blank", "noopener"); return; }
+      $("#foto-img").src = url; $("#foto-abrir").href = url; $("#foto").hidden = false;
+    } catch (e) { aviso("Não foi possível abrir o arquivo: " + e.message); }
+  }
+
+  /* ---------- dados ---------- */
+  let cache = {};
+  const CAMPOS_ENT = "nunota,rota_id,numnota,tipo,situacao,cliente,cidade,seq_sugerida,seq_realizada,encerrada_em,motivo_devolucao,canhoto_leitura,receber_no_ato,pagamento_recebido,peso_kg,peso_entregue_kg,substitui,valor";
+  async function rotasDesde(desde, ate) {
+    let q = `/rest/v1/rotas_resumo?select=*&data_inicio=gte.${desde}`;
+    if (ate) q += `&data_inicio=lte.${ate}`;
+    return todos(q + "&order=data_inicio.desc,ordemcarga.desc");
+  }
+  async function entregasDesde(desde, ate) {
+    let q = `/rest/v1/entregas?select=${CAMPOS_ENT},rotas!inner(data_inicio)&rotas.data_inicio=gte.${desde}`;
+    if (ate) q += `&rotas.data_inicio=lte.${ate}`;
+    return todos(q + "&order=nunota.asc");
+  }
+  async function ocorrenciasDesde(desdeISO) {
+    return todos(`/rest/v1/ocorrencias?select=id,rota_id,nunota,tipo,motivo,observacao,foto,ocorrido_em&ocorrido_em=gte.${desdeISO}&order=ocorrido_em.desc`);
+  }
+  async function motoristas() { return todos("/rest/v1/motoristas?select=*&order=nome.asc"); }
+
+  function estadoRota(r) {
+    if (r.concluida_em) return { t: "Concluída", c: "c-verde", k: "concluida" };
+    if (r.iniciada_em) return { t: "Em rota", c: "c-azul", k: "em_rota" };
+    return { t: "A sair", c: "c-cinza", k: "a_sair" };
+  }
+  const SIT = {
+    pendente: ["Em aberto", "c-cinza"], entregue: ["Canhoto", "c-azul"], devolvida_total: ["Devolução total", "c-laranja"],
+    devolvida_parcial: ["Devolução parcial", "c-laranja"], aguardando_nota: ["Aguardando nota nova", "c-laranja"], substituida: ["Substituída", "c-cinza"]
+  };
+  const chipSit = s => { const x = SIT[s] || [s || "—", "c-cinza"]; return `<span class="chip ${x[1]}">${esc(x[0])}</span>`; };
+  const ehDevolucao = s => s === "devolvida_total" || s === "devolvida_parcial";
+  const docNome = e => e.numnota ? "NF " + e.numnota : "Pedido " + e.nunota;
+
+  // rota parada: >40 min sem encerrar entrega, só quando a próxima é na mesma cidade
+  function paradaDaRota(r, ents) {
+    if (!r.iniciada_em || r.concluida_em) return null;
+    const enc = ents.filter(e => e.encerrada_em).sort((a, b) => new Date(a.encerrada_em) - new Date(b.encerrada_em));
+    const pend = ents.filter(e => e.situacao === "pendente").sort((a, b) => (a.seq_sugerida || 999) - (b.seq_sugerida || 999));
+    if (!pend.length) return null;
+    const ult = enc[enc.length - 1];
+    const desde = ult ? new Date(ult.encerrada_em) : new Date(r.iniciada_em);
+    const cidadeAtual = ult ? norm(ult.cidade) : CIDADE_SAIDA;
+    const prox = pend[0];
+    const ms = Date.now() - desde.getTime();
+    if (norm(prox.cidade) !== cidadeAtual || ms < MIN_PARADA * 60000) return null;
+    return { ms, desde, prox };
+  }
+
+  function montarAlertas(rotas, ents, ocs) {
+    const porId = Object.fromEntries(rotas.map(r => [r.id, r]));
+    const lista = [];
+    const ref = r => r ? `OC ${r.ordemcarga} · ${esc(r.motorista || "")}` : "";
+    for (const e of ents) {
+      const r = porId[e.rota_id]; if (!r) continue;
+      const base = `${docNome(e)} · ${ref(r)} · ${esc(e.cliente || "")}`;
+      if (ehDevolucao(e.situacao)) lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: (e.situacao === "devolvida_total" ? "Devolução total" : "Devolução parcial") + (e.motivo_devolucao ? " · " + esc(e.motivo_devolucao) : ""), txt: base });
+      if (e.situacao === "aguardando_nota") lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Aguardando nota nova", txt: base });
+      if (e.canhoto_leitura === "nao_confere") lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Nº da nota no canhoto não confere", txt: base });
+      if (e.receber_no_ato && e.pagamento_recebido === false) lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Pagamento à vista não recebido", txt: base + " · " + reais(e.valor) });
+    }
+    for (const o of ocs) {
+      const r = porId[o.rota_id]; if (!r || o.tipo !== "nao_entregue") continue;
+      lista.push({ quando: o.ocorrido_em, rota: r.id, forte: false, tit: "Tentativa sem entrega" + (o.motivo ? " · " + esc(o.motivo) : ""), txt: `${ref(r)}${o.observacao ? " · " + esc(o.observacao) : ""}` });
+    }
+    const entsPorRota = agrupar(ents, e => e.rota_id);
+    for (const r of rotas) {
+      const p = paradaDaRota(r, entsPorRota[r.id] || []);
+      if (p) lista.push({ quando: new Date().toISOString(), rota: r.id, forte: true, tit: "Rota parada há " + minutos(p.ms), txt: `${ref(r)} · próxima entrega na mesma cidade (${esc(p.prox.cidade || "")})` });
+    }
+    return lista.sort((a, b) => new Date(b.quando || 0) - new Date(a.quando || 0));
+  }
+  function agrupar(lista, f) { const o = {}; for (const x of lista) { const k = f(x); (o[k] = o[k] || []).push(x); } return o; }
+  const htmlAlerta = a => `<a class="alerta${a.forte ? "" : " leve"}" href="#/rota/${encodeURIComponent(a.rota)}"><b>${a.tit}<span>${horaBR(a.quando)}</span></b><div>${a.txt}</div></a>`;
+
+  /* ---------- pedaços de tela ---------- */
+  const kpi = (rot, val, det, tracejado) => `<div class="kpi${tracejado ? " tracejado" : ""}"><div class="rot">${rot}</div><div class="val">${val}</div>${det ? `<div class="det">${det}</div>` : ""}</div>`;
+  const barra = (p, grossa) => `<div class="barra${grossa ? " grossa" : ""}"><i style="width:${Math.max(0, Math.min(100, p || 0)).toFixed(1)}%"></i></div>`;
+  const opcoes = (lista, sel) => lista.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(sel) ? " selected" : ""}>${esc(t)}</option>`).join("");
+  const carregando = t => `<div class="topo"><div><div class="kicker">${t}</div><h1>${t}</h1><p class="sub">Carregando…</p></div></div>`;
+  function erroTela(e) { return `<div class="cartao pad"><p class="erro">Não foi possível carregar: ${esc(e.message)}</p><p class="pequeno muted">Se continuar, saia e entre de novo.</p></div>`; }
+
+  // métricas por grupo (motorista, rota ou região)
+  function metricas(rotas, ents, ocs) {
+    const entsPor = agrupar(ents.filter(e => !e.substitui), e => e.rota_id);
+    const ocsPor = agrupar(ocs, o => o.rota_id);
+    let docs = 0, dev = 0, oc = 0, pProg = 0, pEnt = 0, valor = 0, pPago = 0, n = 0;
+    for (const r of rotas) {
+      n++; docs += Number(r.qtd_documentos || 0);
+      dev += (entsPor[r.id] || []).filter(e => ehDevolucao(e.situacao)).length;
+      oc += (ocsPor[r.id] || []).length;
+      if (r.concluida_em) { pProg += Number(r.peso_programado_kg || 0); pEnt += Number(r.peso_entregue_kg || 0); }
+      if (r.valor_pago != null) { valor += Number(r.valor_pago); pPago += Number(r.peso_entregue_kg || 0); }
+    }
+    return { n, docs, dev, oc, pProg, pEnt, valor, pPago };
+  }
+
+  /* ---------- tela: painel ---------- */
+  let grupoDesemp = "motorista";
+  async function telaPainel(el) {
+    el.innerHTML = carregando("Painel");
+    const d30 = diasAtras(30), hj = hoje();
+    const [rotas, ents, ocs] = await Promise.all([rotasDesde(d30), entregasDesde(d30), ocorrenciasDesde(new Date(Date.now() - 30 * 864e5).toISOString())]);
+    cache.painel = { rotas, ents, ocs };
+    const doDia = rotas.filter(r => r.data_inicio === hj || (r.iniciada_em && !r.concluida_em));
+    const idsDia = new Set(doDia.map(r => r.id));
+    const entsDia = ents.filter(e => idsDia.has(e.rota_id));
+    const ocsDia = ocs.filter(o => idsDia.has(o.rota_id));
+    const est = agrupar(doDia, r => estadoRota(r).k);
+    const docs = doDia.reduce((s, r) => s + Number(r.qtd_documentos || 0), 0);
+    const encer = doDia.reduce((s, r) => s + Number(r.qtd_encerradas || 0), 0);
+    const comCanhoto = entsDia.filter(e => e.situacao === "entregue" && !e.substitui).length;
+    const devs = entsDia.filter(e => ehDevolucao(e.situacao));
+    const devT = devs.filter(e => e.situacao === "devolvida_total").length;
+    const pProg = doDia.reduce((s, r) => s + Number(r.peso_programado_kg || 0), 0);
+    const pEnt = doDia.reduce((s, r) => s + Number(r.peso_entregue_kg || 0), 0);
+    const alertas = montarAlertas(doDia, entsDia, ocsDia);
+    const m30 = metricas(rotas.filter(r => r.concluida_em), ents, []);
+    const entsPor = agrupar(entsDia, e => e.rota_id);
+
+    const linhasRota = doDia.sort((a, b) => (estadoRota(a).k === "em_rota" ? 0 : 1) - (estadoRota(b).k === "em_rota" ? 0 : 1) || a.ordemcarga - b.ordemcarga).map(r => {
+      const e = estadoRota(r); const p = paradaDaRota(r, entsPor[r.id] || []);
+      const temDev = (entsPor[r.id] || []).some(x => ehDevolucao(x.situacao));
+      const ult = (entsPor[r.id] || []).filter(x => x.encerrada_em).map(x => x.encerrada_em).sort().pop();
+      const chip = p ? `<span class="chip c-laranja">Parada há ${minutos(p.ms)}</span>` : temDev && e.k !== "concluida" ? `<span class="chip c-laranja">Com devolução</span>` : `<span class="chip ${e.c}">${e.t}</span>`;
+      const pr = r.qtd_documentos ? 100 * r.qtd_encerradas / r.qtd_documentos : 0;
+      return `<tr class="clicavel" data-rota="${esc(r.id)}"><td><a class="oc" href="#/rota/${encodeURIComponent(r.id)}">${r.ordemcarga}</a></td><td>${esc(r.motorista || "")}</td><td>${esc(r.regiao || "—")}</td>
+        <td><div style="display:flex;align-items:center;gap:8px"><div style="flex:1">${barra(pr)}</div><span class="pequeno">${r.qtd_encerradas}/${r.qtd_documentos}</span></div></td>
+        <td class="num">${kgFmt(r.peso_programado_kg)}</td><td>${ult ? horaBR(ult) : "—"}</td><td>${chip}</td></tr>`;
+    }).join("");
+
+    const porReg = agrupar(doDia, r => r.regiao || "Sem região");
+    const regioes = Object.keys(porReg).sort().map(k => {
+      const t = porReg[k].reduce((s, r) => s + Number(r.qtd_documentos || 0), 0), en = porReg[k].reduce((s, r) => s + Number(r.qtd_encerradas || 0), 0);
+      return `<div class="regiao"><div><span>${esc(k)}</span><b>${en} / ${t}</b></div>${barra(t ? 100 * en / t : 0, true)}</div>`;
+    }).join("");
+
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Seu Ninico · Logística própria MG</div><h1>Painel de entregas</h1>
+        <p class="sub">${new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", timeZone: FUSO })} · atualizado às ${horaBR(new Date())} · atualiza sozinho a cada minuto</p></div>
+        <button class="btn2" type="button" id="atualizar">Atualizar agora</button></div>
+      <div class="kpis">
+        ${kpi("Rotas do dia", doDia.length, `${(est.em_rota || []).length} em rota · ${(est.concluida || []).length} concluídas · ${(est.a_sair || []).length} a sair`)}
+        ${kpi("Entregas encerradas", `${encer} <small>de ${docs}</small>`, `${comCanhoto} com canhoto · ${devs.length} com devolução` + barra(docs ? 100 * encer / docs : 0))}
+        ${kpi("Devoluções", `<span class="${devs.length ? "laranja" : ""}">${devs.length}</span>`, `${devT} totais · ${devs.length - devT} parciais`)}
+        ${kpi("Alertas", `<span class="${alertas.length ? "laranja" : ""}">${alertas.length}</span>`, "devolução, rota parada, canhoto, pagamento")}
+        ${kpi("Kg entregue / programado", `${pct(pEnt, pProg)} <small>${kgFmt(pEnt)} de ${kgFmt(pProg)}</small>`, "rotas de hoje")}
+        ${kpi("Valor pago por kg entregue", m30.pPago ? reais(m30.valor / m30.pPago) : "R$ —", m30.pPago ? "rotas concluídas com valor, últimos 30 dias" : "lançado em Fechamentos", !m30.pPago)}
+      </div>
+      <div class="linha">
+        <div class="cartao largo"><div class="cartao-cab"><h2>Motoristas em rota</h2><span class="pequeno muted">Clique na rota para ver as entregas</span></div>
+          ${doDia.length ? `<div class="rolagem"><table class="t" style="min-width:720px"><thead><tr><th>OC</th><th>Motorista</th><th>Região</th><th style="width:22%">Progresso</th><th class="num">Peso</th><th>Última baixa</th><th>Status</th></tr></thead><tbody>${linhasRota}</tbody></table></div>` : `<div class="vazio">Nenhuma rota para hoje ainda. As rotas aparecem depois que o sincronizador envia as ordens de carga.</div>`}
+        </div>
+        <div class="cartao estreito"><div class="cartao-cab"><h2>Alertas</h2><span class="pequeno muted">${alertas.length} hoje</span></div>
+          <div class="alertas">${alertas.length ? alertas.slice(0, 12).map(htmlAlerta).join("") : `<div class="pequeno muted">Nenhum alerta. Tudo normal por enquanto.</div>`}
+          <div class="pequeno muted">Rota parada: mais de ${MIN_PARADA} min sem entrega quando a próxima é na mesma cidade. Mudar a ordem não gera alerta; fica gravado na rota.</div></div>
+        </div>
+      </div>
+      <div class="linha">
+        <div class="cartao largo"><div class="cartao-cab"><h2>Desempenho</h2><div class="abas" role="group" aria-label="Agrupar por">
+          ${[["motorista", "Por motorista"], ["rota", "Por rota"], ["regiao", "Por região"], ["geral", "Geral"]].map(([k, t]) => `<button type="button" class="aba${grupoDesemp === k ? " on" : ""}" data-grupo="${k}">${t}</button>`).join("")}
+          <span class="pequeno muted" style="align-self:center;padding-left:6px">Rotas concluídas, últimos 30 dias</span></div></div>
+          <div id="desemp"></div>
+        </div>
+        <div class="cartao estreito pad" style="display:flex;flex-direction:column;gap:14px"><div style="display:flex;justify-content:space-between"><h2>Entregas por região</h2><span class="pequeno muted">hoje</span></div>
+          ${regioes || `<div class="pequeno muted">Sem rotas hoje.</div>`}<div class="pequeno muted">Região = campo Região da ordem de carga no Sankhya.</div></div>
+      </div>`;
+    desenharDesempenho();
+    $("#atualizar").onclick = () => rotear(true);
+    $$(".aba[data-grupo]").forEach(b => b.onclick = () => { grupoDesemp = b.dataset.grupo; $$(".aba[data-grupo]").forEach(x => x.classList.toggle("on", x === b)); desenharDesempenho(); });
+    $$("tr[data-rota]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota); });
+  }
+  function desenharDesempenho() {
+    const { rotas, ents, ocs } = cache.painel; const alvo = $("#desemp"); if (!alvo) return;
+    const conc = rotas.filter(r => r.concluida_em);
+    if (!conc.length) { alvo.innerHTML = `<div class="vazio">Ainda não há rotas concluídas nos últimos 30 dias.</div>`; return; }
+    const chave = { motorista: r => r.motorista || "—", rota: r => r.id, regiao: r => r.regiao || "Sem região", geral: () => "Todas as rotas" }[grupoDesemp];
+    const g = agrupar(conc, chave);
+    const linhas = Object.keys(g).map(k => {
+      const m = metricas(g[k], ents, ocs); const r0 = g[k][0];
+      const nome = grupoDesemp === "rota" ? `<a class="oc" href="#/rota/${encodeURIComponent(k)}">OC ${r0.ordemcarga}</a> <span class="pequeno muted">${dataBR(r0.data_inicio)} · ${esc(r0.motorista || "")}</span>` : esc(k);
+      return { k, m, html: `<tr><td>${nome}</td><td class="num">${m.n}</td><td class="num">${m.docs}</td><td class="num">${pct(m.pEnt, m.pProg)}</td><td class="num">${pct(m.dev, m.docs)}</td><td class="num">${m.oc}</td><td class="num">${m.pPago ? reais(m.valor / m.pPago) : "—"}</td></tr>` };
+    }).sort((a, b) => grupoDesemp === "rota" ? 0 : b.m.docs - a.m.docs);
+    alvo.innerHTML = `<div class="rolagem"><table class="t" style="min-width:720px"><thead><tr><th>${{ motorista: "Motorista", rota: "Rota", regiao: "Região", geral: "" }[grupoDesemp]}</th><th class="num">Rotas</th><th class="num">Entregas</th><th class="num">Kg entregue / programado</th><th class="num">Devoluções</th><th class="num">Ocorrências</th><th class="num">R$ pago / kg entregue</th></tr></thead><tbody>${linhas.slice(0, 60).map(l => l.html).join("")}</tbody></table></div>`;
+  }
+
+  /* ---------- tela: rotas ---------- */
+  let filtroRotas = { busca: "", motorista: "", status: "", regiao: "", periodo: "7" };
+  async function telaRotas(el) {
+    el.innerHTML = carregando("Rotas");
+    const dias = Number(filtroRotas.periodo);
+    const desde = dias === 0 ? hoje() : diasAtras(dias);
+    let [rotas, ents] = await Promise.all([rotasDesde(desde), entregasDesde(desde)]);
+    const mots = [...new Set(rotas.map(r => r.motorista).filter(Boolean))].sort();
+    const regs = [...new Set(rotas.map(r => r.regiao).filter(Boolean))].sort();
+    let lista = rotas;
+    if (filtroRotas.motorista) lista = lista.filter(r => r.motorista === filtroRotas.motorista);
+    if (filtroRotas.regiao) lista = lista.filter(r => r.regiao === filtroRotas.regiao);
+    if (filtroRotas.status) lista = lista.filter(r => estadoRota(r).k === filtroRotas.status);
+    const b = filtroRotas.busca.trim();
+    if (b) {
+      const nb = norm(b), dig = soDigitos(b);
+      let achou = new Set(ents.filter(e => norm(e.cliente).includes(nb) || norm(e.cidade).includes(nb) || (dig && (String(e.numnota || "") === dig || String(e.nunota) === dig))).map(e => e.rota_id));
+      // endereço e código do cliente: busca no servidor
+      try {
+        const termo = b.replace(/[(),*]/g, " ").trim();
+        const ors = [`endereco.ilike.*${termo}*`, `bairro.ilike.*${termo}*`];
+        if (dig && dig.length < 10) ors.push(`cod_cliente.eq.${dig}`);
+        const extra = await todos(`/rest/v1/entregas?select=rota_id,rotas!inner(data_inicio)&rotas.data_inicio=gte.${desde}&or=(${encodeURIComponent(ors.join(","))})`);
+        extra.forEach(x => achou.add(x.rota_id));
+      } catch (e) { }
+      lista = lista.filter(r => achou.has(r.id) || String(r.ordemcarga) === dig || norm(r.motorista).includes(nb));
+    }
+    const devPor = agrupar(ents.filter(e => ehDevolucao(e.situacao)), e => e.rota_id);
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Rotas</div><h1>Todas as rotas</h1><p class="sub">Em andamento e concluídas</p></div></div>
+      <form class="cartao pad filtros" id="f-rotas">
+        <label class="largo">Buscar<input name="busca" value="${esc(filtroRotas.busca)}" placeholder="Nº da nota ou pedido, OC, cliente, cidade ou endereço"></label>
+        <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], filtroRotas.motorista)}</select></label>
+        <label>Status<select name="status">${opcoes([["", "Todas"], ["em_rota", "Em rota"], ["concluida", "Concluídas"], ["a_sair", "A sair"]], filtroRotas.status)}</select></label>
+        <label>Região<select name="regiao">${opcoes([["", "Todas"], ...regs.map(m => [m, m])], filtroRotas.regiao)}</select></label>
+        <label>Período<select name="periodo">${opcoes([["0", "Hoje em diante"], ["7", "Últimos 7 dias"], ["30", "Últimos 30 dias"], ["90", "Últimos 90 dias"]], filtroRotas.periodo)}</select></label>
+        <button class="btn" type="submit">Filtrar</button>
+      </form>
+      <div class="cartao"><div class="cartao-cab"><h2>${lista.length} ${lista.length === 1 ? "rota" : "rotas"}</h2><span class="pequeno muted">Clique na rota para ver entregas, canhotos e devoluções</span></div>
+      ${lista.length ? `<div class="rolagem"><table class="t" style="min-width:960px"><thead><tr><th>OC</th><th>Data</th><th>Motorista</th><th>Região</th><th class="num">Entregas</th><th class="num">Kg entregue</th><th class="num">Devoluções</th><th>Status</th></tr></thead><tbody>
+        ${lista.map(r => { const e = estadoRota(r); return `<tr class="clicavel" data-rota="${esc(r.id)}"><td><a class="oc" href="#/rota/${encodeURIComponent(r.id)}">${r.ordemcarga}</a></td><td>${dataBR(r.data_inicio)}</td><td>${esc(r.motorista || "")}</td><td>${esc(r.regiao || "—")}</td><td class="num">${r.qtd_encerradas} / ${r.qtd_documentos}</td><td class="num">${pct(r.peso_entregue_kg, r.peso_programado_kg)} de ${kgFmt(r.peso_programado_kg)}</td><td class="num">${(devPor[r.id] || []).length}</td><td><span class="chip ${e.c}">${e.t}</span></td></tr>`; }).join("")}
+      </tbody></table></div>` : `<div class="vazio">Nenhuma rota com esses filtros.</div>`}</div>`;
+    $("#f-rotas").onsubmit = ev => { ev.preventDefault(); const f = new FormData(ev.target); filtroRotas = Object.fromEntries(f.entries()); rotear(true); };
+    $$("#f-rotas select").forEach(s => s.onchange = () => $("#f-rotas").requestSubmit());
+    $$("tr[data-rota]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota); });
+  }
+
+  /* ---------- tela: detalhe da rota ---------- */
+  async function telaRota(el, id) {
+    el.innerHTML = carregando("Rota");
+    const eid = encodeURIComponent(id);
+    const [rs, ents, ocs] = await Promise.all([
+      chamar(`/rest/v1/rotas_resumo?select=*&id=eq.${eid}`),
+      todos(`/rest/v1/entregas?select=*,itens(*)&rota_id=eq.${eid}&order=nunota.asc`),
+      todos(`/rest/v1/ocorrencias?select=*&rota_id=eq.${eid}&order=ocorrido_em.asc`)
+    ]);
+    const r = rs && rs[0];
+    if (!r) { el.innerHTML = `<a class="voltar" href="#/rotas">‹ Voltar para rotas</a><div class="cartao pad">Rota não encontrada.</div>`; return; }
+    const est = estadoRota(r);
+    const ocsPor = agrupar(ocs, o => o.nunota);
+    const enc = ents.filter(e => e.seq_realizada != null).sort((a, b) => a.seq_realizada - b.seq_realizada || new Date(a.encerrada_em) - new Date(b.encerrada_em));
+    const abertas = ents.filter(e => e.seq_realizada == null).sort((a, b) => (a.seq_sugerida || 999) - (b.seq_sugerida || 999) || a.nunota - b.nunota);
+    let maxSug = 0, fora = 0; const foraSet = new Set();
+    for (const e of enc) { const s = e.seq_sugerida || 0; if (s < maxSug) { fora++; foraSet.add(e.nunota); } maxSug = Math.max(maxSug, s); }
+    const devs = ents.filter(e => ehDevolucao(e.situacao));
+    const p = paradaDaRota(r, ents);
+    const km = r.km_saida != null && r.km_chegada != null ? Number(r.km_chegada) - Number(r.km_saida) : null;
+    const arq = (bucket, cam, rot, pdf) => cam ? `<button type="button" class="lnk" data-b="${bucket}" data-c="${esc(cam)}"${pdf ? ' data-pdf="1"' : ""}>${rot}</button>` : "";
+    const linha = e => {
+      const itens = (e.itens || []).sort((a, b) => a.sequencia - b.sequencia).map(i => `<li>${esc(i.produto || "")} · ${nf(i.qtd, 0, 3)} ${esc(i.unidade || "")}${i.qtd_devolvida ? ` · <b class="laranja">devolvido ${nf(i.qtd_devolvida, 0, 3)}</b>` : ""}</li>`).join("");
+      const oco = (ocsPor[e.nunota] || []).filter(o => o.tipo === "nao_entregue").map(o => `<div class="pequeno muted">Tentativa ${horaBR(o.ocorrido_em)}: ${esc(o.motivo || "")}${o.observacao ? " · " + esc(o.observacao) : ""} ${arq("canhotos", o.foto, "foto")}</div>`).join("");
+      const leitura = e.canhoto_leitura === "nao_confere" ? ` <span class="chip c-laranja">NF não confere</span>` : e.canhoto_leitura === "confere" ? ` <span class="pequeno muted">NF confere</span>` : "";
+      return `<tr><td>${e.seq_realizada != null ? `<b>${e.seq_realizada}</b>` : "—"}</td><td>${e.seq_sugerida ?? "—"}${foraSet.has(e.nunota) ? ' <span class="pequeno muted">(trocou)</span>' : ""}</td>
+        <td>${docNome(e)}${e.tipo ? `<div class="pequeno muted">${esc(e.tipo)}</div>` : ""}${e.substitui ? `<div class="pequeno muted">substitui ${e.substitui}</div>` : ""}</td>
+        <td><b>${esc(e.cliente || "")}</b><div class="pequeno muted">${esc([e.endereco, e.bairro].filter(Boolean).join(", "))}</div>${itens ? `<details><summary class="pequeno">Itens</summary><ul class="itens">${itens}</ul></details>` : ""}${oco}</td>
+        <td>${esc(e.cidade || "")}</td><td class="num">${kgFmt(e.peso_kg)}</td><td class="num">${reais(e.valor)}${e.receber_no_ato ? `<div class="pequeno ${e.pagamento_recebido === false ? "laranja" : "muted"}">${e.pagamento_recebido === true ? "recebido" : e.pagamento_recebido === false ? "não recebido" : "receber no ato"}</div>` : ""}</td>
+        <td>${chipSit(e.situacao)}${e.motivo_devolucao ? `<div class="pequeno muted">${esc(e.motivo_devolucao)}</div>` : ""}${leitura}</td>
+        <td>${e.encerrada_em ? horaBR(e.encerrada_em) : "—"}</td>
+        <td><div class="fotos">${arq("canhotos", e.canhoto_arquivo, "Canhoto")}${arq("canhotos", e.foto_ocorrencia, "Foto devolução")}${arq("canhotos", e.foto_adicional, "Foto extra")}${arq("notas", e.danfe_arquivo, "Nota PDF", true)}</div></td></tr>`;
+    };
+    el.innerHTML = `
+      <a class="voltar" href="#/rotas">‹ Voltar para rotas</a>
+      <div class="topo"><div><div class="kicker">Ordem de carga ${r.ordemcarga} · ${esc(r.regiao || "sem região")}</div><h1>${esc(r.motorista || "Sem motorista")}</h1>
+        <p class="sub">${dataBR(r.data_inicio)} · ${r.iniciada_em ? "saiu " + diaHora(r.iniciada_em) : "ainda não saiu"}${r.concluida_em ? " · concluída " + diaHora(r.concluida_em) : ""} · <span class="chip ${p ? "c-laranja" : est.c}">${p ? "Parada há " + minutos(p.ms) : est.t}</span></p></div>
+        ${r.roteiro ? `<div class="cartao pad" style="max-width:520px"><div class="pequeno muted">Observação da rota (roteiro)</div><div style="white-space:pre-line">${esc(r.roteiro)}</div></div>` : ""}</div>
+      <div class="kpis">
+        ${kpi("Entregas encerradas", `${r.qtd_encerradas} <small>de ${r.qtd_documentos}</small>`, barra(r.qtd_documentos ? 100 * r.qtd_encerradas / r.qtd_documentos : 0))}
+        ${kpi("Kg entregue / programado", `${pct(r.peso_entregue_kg, r.peso_programado_kg)} <small>${kgFmt(r.peso_entregue_kg)} de ${kgFmt(r.peso_programado_kg)}</small>`)}
+        ${kpi("Devoluções", `<span class="${devs.length ? "laranja" : ""}">${devs.length}</span>`, `${devs.filter(e => e.situacao === "devolvida_total").length} total · ${devs.filter(e => e.situacao === "devolvida_parcial").length} parcial`)}
+        ${kpi("Ordem das entregas", fora, "fora da sequência sugerida (só registro)")}
+        ${kpi("KM", km != null ? nf(km) + " km" : "—", `saída ${r.km_saida ?? "—"} ${arq("canhotos", r.foto_km_saida, "foto")} · chegada ${r.km_chegada ?? "—"} ${arq("canhotos", r.foto_km_chegada, "foto")}`)}
+        ${kpi("Valor da rota", reais(r.valor_pago), r.valor_pago != null && Number(r.peso_entregue_kg) ? reais(r.valor_pago / r.peso_entregue_kg) + " por kg entregue" : "lançado em Fechamentos", r.valor_pago == null)}
+      </div>
+      <div class="cartao"><div class="cartao-cab"><h2>Entregas da rota</h2><span class="pequeno muted">Na ordem realizada; as abertas vêm depois, na sequência sugerida</span></div>
+        ${ents.length ? `<div class="rolagem"><table class="t" style="min-width:1100px"><thead><tr><th>Realizada</th><th>Sugerida</th><th>Documento</th><th>Cliente</th><th>Cidade</th><th class="num">Peso</th><th class="num">Valor</th><th>Encerramento</th><th>Horário</th><th>Arquivos</th></tr></thead><tbody>${enc.concat(abertas).map(linha).join("")}</tbody></table></div>` : `<div class="vazio">Rota sem documentos.</div>`}
+      </div>`;
+    $$("button[data-b]", el).forEach(b => b.onclick = () => verArquivo(b.dataset.b, b.dataset.c, !!b.dataset.pdf));
+  }
+
+  /* ---------- tela: motoristas ---------- */
+  async function telaMotoristas(el) {
+    el.innerHTML = carregando("Motoristas");
+    const [ms, rotas] = await Promise.all([motoristas(), todos("/rest/v1/rotas?select=cod_motorista,data_inicio,iniciada_em,concluida_em&order=data_inicio.desc")]);
+    const ult = {}, emRota = new Set();
+    for (const r of rotas) { if (r.iniciada_em && !ult[r.cod_motorista]) ult[r.cod_motorista] = r.data_inicio; if (r.iniciada_em && !r.concluida_em) emRota.add(r.cod_motorista); }
+    const ativos = ms.filter(m => m.ativo).length;
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Motoristas</div><h1>Motoristas</h1><p class="sub">${ms.length} cadastrados · ${ativos} ativos · só entram no app as rotas de motoristas ativos daqui</p></div>
+        <a class="btn" href="#/motorista/novo">+ Cadastrar motorista</a></div>
+      <div class="cartao pad filtros"><label class="largo">Buscar<input id="busca-mot" placeholder="Nome, placa, CNPJ, RG ou código"></label>
+        <label>Situação<select id="sit-mot">${opcoes([["", "Todos"], ["disp", "Disponível"], ["rota", "Em rota"], ["inativo", "Inativo"]], "")}</select></label></div>
+      <div class="cartao"><div class="rolagem"><table class="t" style="min-width:1000px"><thead><tr><th>Motorista</th><th>Código Sankhya</th><th>Documento</th><th>Veículo</th><th>Placa</th><th class="num">Capacidade</th><th>Último dia rodado</th><th>Login no app</th><th>Situação</th></tr></thead><tbody id="lista-mot">
+        ${ms.map(m => { const sit = !m.ativo ? "inativo" : emRota.has(m.cod_parceiro) ? "rota" : "disp";
+          const chip = { inativo: '<span class="chip c-cinza">Inativo</span>', rota: '<span class="chip c-azul">Em rota</span>', disp: '<span class="chip c-verde">Disponível</span>' }[sit];
+          const busca = norm([m.nome, m.placa, m.cpf_cnpj, m.rg, m.cod_parceiro, m.razao_social].join(" "));
+          return `<tr class="clicavel" data-cod="${m.cod_parceiro}" data-sit="${sit}" data-busca="${esc(busca)}"><td><a class="oc" href="#/motorista/${m.cod_parceiro}">${esc(m.nome)}</a></td><td>${m.cod_parceiro}</td><td>${esc(m.cpf_cnpj || m.rg || "—")}</td><td>${esc([m.veiculo, m.veiculo_modelo].filter(Boolean).join(" · ") || "—")}</td><td>${esc(m.placa || "—")}</td><td class="num">${m.capacidade_kg ? nf(m.capacidade_kg) + " kg" : "—"}</td><td>${ult[m.cod_parceiro] ? dataBR(ult[m.cod_parceiro]) : "—"}</td><td>${m.usuario_id ? "Sim" : '<span class="laranja">Sem login</span>'}</td><td>${chip}</td></tr>`; }).join("")}
+      </tbody></table></div></div>
+      <p class="pequeno muted">Último dia rodado = data da última rota iniciada pelo motorista no app.</p>`;
+    const filtrar = () => { const b = norm($("#busca-mot").value), s = $("#sit-mot").value; $$("#lista-mot tr").forEach(tr => { tr.hidden = (b && !tr.dataset.busca.includes(b)) || (s && tr.dataset.sit !== s); }); };
+    $("#busca-mot").oninput = filtrar; $("#sit-mot").onchange = filtrar;
+    $$("tr[data-cod]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = "#/motorista/" + tr.dataset.cod; });
+  }
+
+  async function telaMotorista(el, cod) {
+    const novo = cod === "novo";
+    let m = {};
+    if (!novo) { const r = await chamar(`/rest/v1/motoristas?select=*&cod_parceiro=eq.${Number(cod)}`); m = (r && r[0]) || null; if (!m) { el.innerHTML = `<a class="voltar" href="#/motoristas">‹ Voltar</a><div class="cartao pad">Motorista não encontrado.</div>`; return; } }
+    const v = k => esc(m[k] == null ? "" : m[k]);
+    const tipos = ["Fiorino", "HR", "VUC", "3/4", "Toco", "Outro"];
+    el.innerHTML = `
+      <a class="voltar" href="#/motoristas">‹ Voltar para motoristas</a>
+      <div class="topo"><div><div class="kicker">Motoristas</div><h1>${novo ? "Cadastrar motorista" : esc(m.nome)}</h1><p class="sub">${novo ? "Cadastre primeiro o motorista como parceiro no Sankhya e use o código dele aqui." : "Código no Sankhya " + m.cod_parceiro}</p></div></div>
+      <form id="f-mot" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
+        <section class="cartao secao"><h2>Dados do motorista</h2><div class="grade-form">
+          <label>Código do parceiro no Sankhya *<input name="cod_parceiro" inputmode="numeric" required value="${v("cod_parceiro")}" ${novo ? "" : "readonly"}></label>
+          <label class="largo">Nome *<input name="nome" required value="${v("nome")}"></label>
+          <label>CNPJ ou CPF<input name="cpf_cnpj" value="${v("cpf_cnpj")}"></label>
+          <label class="largo">Razão social (MEI)<input name="razao_social" value="${v("razao_social")}"></label>
+          <label>RG<input name="rg" value="${v("rg")}"></label>
+          <label>CNH<input name="cnh" value="${v("cnh")}"></label>
+          <label>Validade da CNH<input name="cnh_validade" type="date" value="${v("cnh_validade")}"></label>
+          <label>WhatsApp<input name="whatsapp" value="${v("whatsapp")}" placeholder="(31) 9 0000-0000"></label>
+        </div></section>
+        <section class="cartao secao"><h2>Veículo</h2><p class="sub">O tipo do veículo é usado no cálculo do valor da rota.</p><div class="grade-form">
+          <label>Tipo<select name="veiculo">${opcoes([["", "Selecione"], ...tipos.map(t => [t, t])], m.veiculo || "")}</select></label>
+          <label class="largo">Modelo<input name="veiculo_modelo" value="${v("veiculo_modelo")}"></label>
+          <label>Placa<input name="placa" value="${v("placa")}" placeholder="AAA0A00"></label>
+          <label>Capacidade de carga (kg)<input name="capacidade_kg" inputmode="decimal" value="${v("capacidade_kg")}"></label>
+          <label>Situação<select name="ativo">${opcoes([["true", "Ativo (rotas entram no app)"], ["false", "Inativo"]], String(m.ativo !== false))}</select></label>
+          <label class="largo">Observação<input name="observacao" value="${v("observacao")}"></label>
+        </div></section>
+        <p id="erro-mot" class="erro" hidden></p>
+        <div class="acoes"><a class="btn2" href="#/motoristas">Cancelar</a><button class="btn" type="submit">Salvar motorista</button></div>
+      </form>
+      <form id="f-login" class="cartao secao" style="max-width:980px">
+        <h2>Acesso ao app</h2><p class="sub">${m.cpf_login ? "Login atual: CPF " + esc(m.cpf_login) + ". Preencha para trocar a senha." : "O motorista entra no app com CPF e senha."}${novo ? " Salve o motorista antes de criar o login." : ""}</p>
+        <div class="grade-form"><label>CPF do login<input name="cpf" inputmode="numeric" value="${v("cpf_login")}" ${novo ? "disabled" : ""}></label>
+        <label>Senha (mín. 6)<input name="senha" type="password" autocomplete="new-password" ${novo ? "disabled" : ""}></label>
+        <div style="align-self:flex-end"><button class="btn2" type="submit" ${novo ? "disabled" : ""}>${m.usuario_id ? "Trocar senha" : "Criar login"}</button></div></div>
+        <p id="erro-login" class="erro" hidden></p>
+      </form>`;
+    $("#f-mot").onsubmit = async ev => {
+      ev.preventDefault();
+      const f = Object.fromEntries(new FormData(ev.target).entries());
+      const corpo = {};
+      for (const [k, val] of Object.entries(f)) corpo[k] = String(val).trim() === "" ? null : String(val).trim();
+      corpo.cod_parceiro = Number(soDigitos(f.cod_parceiro));
+      corpo.ativo = f.ativo === "true";
+      corpo.capacidade_kg = corpo.capacidade_kg ? Number(String(corpo.capacidade_kg).replace(/\./g, "").replace(",", ".")) : null;
+      if (corpo.placa) corpo.placa = corpo.placa.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const btn = ev.submitter || $("button[type=submit]", ev.target); btn.disabled = true; $("#erro-mot").hidden = true;
+      try {
+        if (!corpo.cod_parceiro || !corpo.nome) throw new Error("Preencha o código do Sankhya e o nome.");
+        if (novo) await chamar("/rest/v1/motoristas", { metodo: "POST", corpo, cab: { Prefer: "return=minimal" } });
+        else { delete corpo.cod_parceiro; await chamar(`/rest/v1/motoristas?cod_parceiro=eq.${m.cod_parceiro}`, { metodo: "PATCH", corpo, cab: { Prefer: "return=minimal" } }); }
+        aviso("Motorista salvo.");
+        location.hash = "#/motorista/" + (novo ? corpo.cod_parceiro : m.cod_parceiro);
+        if (!novo) rotear(true);
+      } catch (e) {
+        $("#erro-mot").textContent = /duplicate|23505/.test(e.message) ? "Já existe motorista com esse código do Sankhya." : e.message; $("#erro-mot").hidden = false;
+      } finally { btn.disabled = false; }
+    };
+    $("#f-login").onsubmit = async ev => {
+      ev.preventDefault();
+      const f = Object.fromEntries(new FormData(ev.target).entries());
+      const btn = ev.submitter || $("button[type=submit]", ev.target); btn.disabled = true; $("#erro-login").hidden = true;
+      try {
+        if (soDigitos(f.cpf).length !== 11) throw new Error("CPF precisa ter 11 dígitos.");
+        if (String(f.senha || "").length < 6) throw new Error("A senha precisa ter pelo menos 6 caracteres.");
+        await rpc("gestor_definir_login_motorista", { p_cod: m.cod_parceiro, p_cpf: soDigitos(f.cpf), p_senha: f.senha });
+        aviso("Login do app pronto. Passe o CPF e a senha para o motorista."); rotear(true);
+      } catch (e) { $("#erro-login").textContent = e.message; $("#erro-login").hidden = false; }
+      finally { btn.disabled = false; }
+    };
+  }
+
+  /* ---------- tela: fechamentos ---------- */
+  let filtroFech = { periodo: "mes", motorista: "", regiao: "", situacao: "" };
+  function intervalo(p) {
+    const h = hoje(); const [a, m] = h.split("-").map(Number);
+    if (p === "semana") { const d = new Date(h + "T12:00:00"); const dow = (d.getDay() + 6) % 7; return [isoSP(new Date(d.getTime() - dow * 864e5)), h]; }
+    if (p === "mes") return [`${a}-${String(m).padStart(2, "0")}-01`, h];
+    if (p === "mes_ant") { const am = m === 1 ? a - 1 : a, mm = m === 1 ? 12 : m - 1; const fim = new Date(Date.UTC(a, m - 1, 0)).toISOString().slice(0, 10); return [`${am}-${String(mm).padStart(2, "0")}-01`, fim]; }
+    return [diasAtras(30), h];
+  }
+  async function telaFechamentos(el) {
+    el.innerHTML = carregando("Fechamentos");
+    const [de, ate] = intervalo(filtroFech.periodo);
+    const [rotas, ents] = await Promise.all([rotasDesde(de, ate), entregasDesde(de, ate)]);
+    let conc = rotas.filter(r => r.concluida_em);
+    const mots = [...new Set(conc.map(r => r.motorista).filter(Boolean))].sort();
+    const regs = [...new Set(conc.map(r => r.regiao).filter(Boolean))].sort();
+    if (filtroFech.motorista) conc = conc.filter(r => r.motorista === filtroFech.motorista);
+    if (filtroFech.regiao) conc = conc.filter(r => r.regiao === filtroFech.regiao);
+    if (filtroFech.situacao === "calcular") conc = conc.filter(r => r.valor_pago == null);
+    if (filtroFech.situacao === "lancado") conc = conc.filter(r => r.valor_pago != null);
+    const devPor = agrupar(ents.filter(e => ehDevolucao(e.situacao)), e => e.rota_id);
+    const pProg = conc.reduce((s, r) => s + Number(r.peso_programado_kg || 0), 0), pEnt = conc.reduce((s, r) => s + Number(r.peso_entregue_kg || 0), 0);
+    const comV = conc.filter(r => r.valor_pago != null), tot = comV.reduce((s, r) => s + Number(r.valor_pago), 0), pV = comV.reduce((s, r) => s + Number(r.peso_entregue_kg || 0), 0);
+    cache.fech = conc;
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Fechamentos</div><h1>Fechamentos</h1><p class="sub">Rotas concluídas de ${dataBR(de)} a ${dataBR(ate)} e o valor de cada uma</p></div>
+        <button class="btn2" type="button" id="exportar">Exportar planilha (CSV)</button></div>
+      <form class="cartao pad filtros" id="f-fech">
+        <label>Período<select name="periodo">${opcoes([["semana", "Semana atual"], ["mes", "Mês atual"], ["mes_ant", "Mês anterior"], ["30", "Últimos 30 dias"]], filtroFech.periodo)}</select></label>
+        <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], filtroFech.motorista)}</select></label>
+        <label>Região<select name="regiao">${opcoes([["", "Todas"], ...regs.map(m => [m, m])], filtroFech.regiao)}</select></label>
+        <label>Situação<select name="situacao">${opcoes([["", "Todas"], ["calcular", "A calcular"], ["lancado", "Valor lançado"]], filtroFech.situacao)}</select></label>
+      </form>
+      <div class="kpis">${kpi("Rotas concluídas", conc.length, `${comV.length} com valor lançado`)}${kpi("Kg entregue", kgFmt(pEnt), pct(pEnt, pProg) + " do programado")}
+        ${kpi("Valor total das rotas", comV.length ? reais(tot) : "R$ —", comV.length < conc.length ? `${conc.length - comV.length} ${conc.length - comV.length === 1 ? "rota" : "rotas"} ainda sem valor` : "", !comV.length)}${kpi("Valor pago por kg entregue", pV ? reais(tot / pV) : "R$ —", "só rotas com valor", !pV)}</div>
+      <div class="cartao">${conc.length ? `<div class="rolagem"><table class="t" style="min-width:1080px"><thead><tr><th>OC</th><th>Data</th><th>Motorista</th><th>Região</th><th class="num">Entregas</th><th class="num">Kg entregue</th><th class="num">Devoluções</th><th class="num">KM</th><th class="num">Valor da rota (R$)</th><th class="num">R$/kg</th><th>Situação</th></tr></thead><tbody>
+        ${conc.map(r => { const km = r.km_saida != null && r.km_chegada != null ? nf(r.km_chegada - r.km_saida) : "—";
+          return `<tr><td><a class="oc" href="#/rota/${encodeURIComponent(r.id)}">${r.ordemcarga}</a></td><td>${dataBR(r.data_inicio)}</td><td>${esc(r.motorista || "")}</td><td>${esc(r.regiao || "—")}</td><td class="num">${r.qtd_encerradas}/${r.qtd_documentos}</td><td class="num">${kgFmt(r.peso_entregue_kg)} <span class="pequeno muted">${pct(r.peso_entregue_kg, r.peso_programado_kg)}</span></td><td class="num">${(devPor[r.id] || []).length}</td><td class="num">${km}</td>
+            <td class="num"><input aria-label="Valor da rota ${r.ordemcarga}" data-valor="${esc(r.id)}" inputmode="decimal" placeholder="0,00" value="${r.valor_pago != null ? nf(r.valor_pago, 2) : ""}"></td><td class="num">${r.valor_pago != null && Number(r.peso_entregue_kg) ? reais(r.valor_pago / r.peso_entregue_kg) : "—"}</td>
+            <td>${r.valor_pago != null ? '<span class="chip c-verde">Valor lançado</span>' : '<span class="chip c-cinza">A calcular</span>'}</td></tr>`; }).join("")}
+      </tbody></table></div>` : `<div class="vazio">Nenhuma rota concluída nesse período.</div>`}</div>
+      <p class="pequeno muted">Por enquanto o valor de cada rota é digitado aqui (vale ao sair do campo). Quando o cálculo automático ficar pronto, ele preenche esta coluna. Outras informações do fechamento entram aqui depois.</p>`;
+    $$("#f-fech select").forEach(s => s.onchange = () => { filtroFech = Object.fromEntries(new FormData($("#f-fech")).entries()); rotear(true); });
+    $$("input[data-valor]").forEach(inp => inp.onchange = async () => {
+      const t = inp.value.trim(); const val = t === "" ? null : Number(t.replace(/\./g, "").replace(",", "."));
+      if (t !== "" && (isNaN(val) || val < 0)) { aviso("Valor inválido."); return; }
+      inp.disabled = true;
+      try { await rpc("gestor_definir_valor_rota", { p_rota: inp.dataset.valor, p_valor: val }); aviso("Valor salvo."); rotear(true); }
+      catch (e) { aviso("Não salvou: " + e.message); inp.disabled = false; }
+    });
+    $("#exportar").onclick = () => exportarCSV(cache.fech, devPor);
+  }
+  function exportarCSV(rotas, devPor) {
+    const cab = ["OC", "Data", "Motorista", "Região", "Entregas", "Encerradas", "Kg programado", "Kg entregue", "Devoluções", "KM saída", "KM chegada", "Valor da rota"];
+    const n2 = x => x == null ? "" : String(Number(x).toFixed(2)).replace(".", ",");
+    const linhas = rotas.map(r => [r.ordemcarga, dataBR(r.data_inicio), r.motorista || "", r.regiao || "", r.qtd_documentos, r.qtd_encerradas, n2(r.peso_programado_kg), n2(r.peso_entregue_kg), (devPor[r.id] || []).length, r.km_saida ?? "", r.km_chegada ?? "", n2(r.valor_pago)]);
+    const csv = "\ufeff" + [cab, ...linhas].map(l => l.map(c => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `fechamento-${hoje()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  /* ---------- navegação ---------- */
+  let timer = null, rodando = 0;
+  async function rotear(manterRolagem) {
+    clearTimeout(timer);
+    if (!sessao) { mostrarLogin(); return; }
+    const h = location.hash.replace(/^#\/?/, "") || "painel";
+    const [pag, arg] = h.split("/").map(decodeURIComponent);
+    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos" }[pag] || "painel";
+    $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
+    const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
+    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos }[pag] || telaPainel;
+    try { await tela(el, arg); }
+    catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
+    if (manterRolagem === true) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    if (vez === rodando && (pag === "painel" || pag === "" || pag === "rota")) timer = setTimeout(() => rotear(true), ATUALIZAR_MS);
+  }
+  function mostrarLogin() { $("#app").hidden = true; $("#login").hidden = false; }
+  function mostrarApp() { $("#login").hidden = true; $("#app").hidden = false; $("#quem").textContent = (sessao && sessao.email) || ""; }
+
+  $("#form-login").onsubmit = async ev => {
+    ev.preventDefault();
+    const f = new FormData(ev.target); const btn = ev.submitter || $("button[type=submit]", ev.target); btn.disabled = true; $("#login-erro").hidden = true;
+    try { await entrar(f.get("email"), f.get("senha")); mostrarApp(); rotear(); }
+    catch (e) { $("#login-erro").textContent = e.message; $("#login-erro").hidden = false; }
+    finally { btn.disabled = false; }
+  };
+  $("#sair").onclick = () => sair();
+  $("#foto-fechar").onclick = () => { $("#foto").hidden = true; $("#foto-img").src = ""; };
+  $("#foto").onclick = ev => { if (ev.target.id === "foto") $("#foto-fechar").click(); };
+  window.addEventListener("hashchange", () => rotear());
+  if (sessao) { mostrarApp(); rotear(); } else mostrarLogin();
+})();

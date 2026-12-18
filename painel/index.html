@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Painel de entregas · Seu Ninico</title>
+<link rel="icon" href="../icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="painel.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="form-login" class="cartao login-caixa">
+    <div class="marca-grande">Seu Ninico</div>
+    <h1>Painel de entregas</h1>
+    <p class="sub">Acesso para a logística.</p>
+    <label>E-mail<input type="email" name="email" autocomplete="username" required></label>
+    <label>Senha<input type="password" name="senha" autocomplete="current-password" required></label>
+    <p id="login-erro" class="erro" hidden></p>
+    <button class="btn" type="submit">Entrar</button>
+  </form>
+</div>
+
+<div id="app" class="casca" hidden>
+  <nav class="menu" aria-label="Menu principal">
+    <div class="marca"><strong>Seu Ninico</strong><span>Logística própria MG</span></div>
+    <a href="#/painel" data-menu="painel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Painel</a>
+    <a href="#/rotas" data-menu="rotas"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h8"/></svg>Rotas</a>
+    <a href="#/motoristas" data-menu="motoristas"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Motoristas</a>
+    <a href="#/fechamentos" data-menu="fechamentos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Fechamentos</a>
+    <div class="menu-rodape">
+      <span id="quem"></span>
+      <button id="sair" class="link-claro" type="button">Sair</button>
+    </div>
+  </nav>
+  <main id="tela" class="conteudo" tabindex="-1"></main>
+</div>
+
+<div id="aviso" class="aviso" role="status" hidden></div>
+<div id="foto" class="foto-modal" hidden>
+  <div class="foto-caixa"><button type="button" class="btn2 fechar" id="foto-fechar">Fechar</button><img id="foto-img" alt=""><a id="foto-abrir" target="_blank" rel="noopener">Abrir em nova aba</a></div>
+</div>
+
+<script src="../config.js"></script>
+<script src="painel.js"></script>
+</body>
+</html>
