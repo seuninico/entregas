@@ -24,6 +24,7 @@ button.cartao:active,a.cartao:active{background:var(--azul-cl)}
 .etq.lar{background:var(--lar-cl);color:var(--lar)}.etq.verde{background:var(--verde-cl);color:var(--verde)}
 .etq.cinza{background:#eceff3;color:var(--cinza)}
 .resumo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.resumo.dois{grid-template-columns:repeat(2,minmax(0,1fr))}
 .resumo div{background:var(--branco);border:1px solid var(--linha);border-radius:12px;padding:10px}
 .resumo b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
 .resumo span{font-size:13px;color:var(--cinza)}

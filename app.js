@@ -494,14 +494,13 @@
         <button class="btn verde" id="b-concluir">Concluir rota</button></div>`;
     tela().innerHTML = `
       <p class="sub">${dataBR(r.data_inicio)} · ${esc(r.regiao || "Sem região")}${r.iniciada_em ? " · saiu " + horaBR(r.iniciada_em) : ""}</p>
-      <div class="resumo"><div><b>${t.feitos}/${t.docs}</b><span>documentos</span></div><div><b>${nf(t.kg, 0)}</b><span>kg na carga</span></div><div><b>${nf(t.valor, 0)}</b><span>R$ em notas</span></div></div>
+      <div class="resumo dois"><div><b>${t.feitos}/${t.docs}</b><span>entregas</span></div><div><b>${nf(t.kg, 0)}</b><span>kg na carga</span></div></div>
       <div class="barra"><i style="width:${pc}%"></i></div>
       ${t.receberQtd ? `<div class="receber">${t.receberQtd} documento(s) à vista ainda a receber: ${reais(t.receber)}</div>` : ""}
       ${r.roteiro ? `<h2>Observações da rota</h2><div class="obs">${roteiroFmt(r.roteiro)}</div>` : ""}
       ${acao}
       ${pend.length ? `<h2>A fazer (${pend.length})</h2>${pend.map(linhaParada).join("")}` : ""}
-      ${feitas.length ? `<h2>Encerradas (${feitas.length})</h2>${feitas.map(linhaParada).join("")}` : ""}
-      <p class="sub">A ordem é só sugestão. Entregue na ordem que for melhor.</p>`;
+      ${feitas.length ? `<h2>Encerradas (${feitas.length})</h2>${feitas.map(linhaParada).join("")}` : ""}`;
     const km = () => { const v = $("#km") && $("#km").value; return v ? Number(String(v).replace(",", ".")) : null; };
     if ($("#b-iniciar")) {
       ligarFoto("f-odometro");
