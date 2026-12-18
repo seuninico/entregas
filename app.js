@@ -440,7 +440,7 @@
         <div class="linha"><b>Rota ${esc(r.ordemcarga)}</b>${est}</div>
         <p class="sub">${dataBR(r.data_inicio)} · ${esc(r.regiao || "Sem região")}</p>
         <div class="barra"><i style="width:${t.docs ? Math.round(100 * t.feitos / t.docs) : 0}%"></i></div>
-        <div class="linha sub"><span>${t.feitos} de ${t.docs} documentos</span><span class="num">${kg(t.kg)}</span></div>
+        <div class="linha sub"><span>${t.feitos} de ${t.docs} entregas</span><span class="num">${kg(t.kg)}</span></div>
       </a>`;
     };
     tela().innerHTML = `
@@ -496,7 +496,7 @@
       <p class="sub">${dataBR(r.data_inicio)} · ${esc(r.regiao || "Sem região")}${r.iniciada_em ? " · saiu " + horaBR(r.iniciada_em) : ""}</p>
       <div class="resumo dois"><div><b>${t.feitos}/${t.docs}</b><span>entregas</span></div><div><b>${nf(t.kg, 0)}</b><span>kg na carga</span></div></div>
       <div class="barra"><i style="width:${pc}%"></i></div>
-      ${t.receberQtd ? `<div class="receber">${t.receberQtd} documento(s) à vista ainda a receber: ${reais(t.receber)}</div>` : ""}
+      ${t.receberQtd ? `<div class="receber">${t.receberQtd} entrega(s) à vista ainda a receber: ${reais(t.receber)}</div>` : ""}
       ${r.roteiro ? `<h2>Observações da rota</h2><div class="obs">${roteiroFmt(r.roteiro)}</div>` : ""}
       ${acao}
       ${pend.length ? `<h2>A fazer (${pend.length})</h2>${pend.map(linhaParada).join("")}` : ""}
@@ -556,7 +556,7 @@
         ${e.situacao === "aguardando_nota" ? `<div class="receber">A logística vai cancelar esta nota e emitir outra sem os itens recusados. A nota nova aparece nesta parada em até 10 minutos: toque em ↻ no alto para atualizar.</div>` : ""}
         ${e.situacao === "substituida" && e.substituida_por && dados.entregas[e.substituida_por] ? `<p class="sub">Substituída pela ${docNome(dados.entregas[e.substituida_por])}.</p>` : ""}
         <p class="sub">Nº único ${esc(e.nunota)} · ${qtdResumo([e])}${e.volumes ? " · " + nf(e.volumes) + " vol." : ""}</p>
-        <div class="linha"><span>Valor do documento</span><span class="num">${reais(e.valor)}</span></div>
+        <div class="linha"><span>Valor da nota</span><span class="num">${reais(e.valor)}</span></div>
         ${e.tipo_negociacao ? `<p class="sub">Pagamento: ${esc(e.tipo_negociacao)}</p>` : ""}
         ${rec && !encerrada(e) ? `<div class="receber">À VISTA: receber ${reais(e.valor)} do cliente na entrega</div>` : ""}
         ${rec && encerrada(e) ? `<p class="sub">${e.pagamento_recebido ? "Valor recebido ✓" : "Valor NÃO recebido"}</p>` : ""}
@@ -581,7 +581,7 @@
       </div>
       ${(e0.problemas || []).length ? `<div class="obs">Tentativas anteriores: ${e0.problemas.map(o => esc(horaBR(o.ocorrido_em) + " " + o.motivo)).join("; ")}</div>` : ""}
       ${!r.iniciada_em ? `<div class="receber">Inicie a rota antes de fazer qualquer baixa.</div><a class="btn" href="#rota/${encodeURIComponent(rotaId)}">Ir para o início da rota</a>` : ""}
-      <h2>${p.docs.length} documento(s) nesta parada</h2>
+      <h2>${p.docs.length} entrega(s) nesta parada</h2>
       ${p.docs.map(doc).join("")}
       `;
     $$(".b-pdf").forEach(b => b.onclick = () => abrirDanfe(dados.entregas[b.dataset.nunota], b));
@@ -657,7 +657,7 @@
       <p id="conf-canhoto" class="sub"></p>
       <h2>Foto adicional <span class="sub">(opcional)</span></h2>
       ${campoFoto("f-extra", "Toque para tirar outra foto")}
-      ${outros.length ? `<h2>Mesmo canhoto vale para:</h2><p class="sub">Marque só se o mesmo canhoto cobre estes documentos.</p>${outros.map(o => `<label class="opcao"><input type="checkbox" class="outro" value="${o.nunota}"><span>${docNome(o)} · ${reais(o.valor)}</span></label>`).join("")}` : ""}
+      ${outros.length ? `<h2>Mesmo canhoto vale para:</h2><p class="sub">Marque só se o mesmo canhoto cobre estas entregas.</p>${outros.map(o => `<label class="opcao"><input type="checkbox" class="outro" value="${o.nunota}"><span>${docNome(o)} · ${reais(o.valor)}</span></label>`).join("")}` : ""}
       ${recs.length ? `<div class="receber">À VISTA: receber ${reais(recs.reduce((s, d) => s + (+d.valor || 0), 0))} de ${recs.map(docNome).join(", ")}</div>
         <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label>` : ""}
       <p id="erro" class="erro" hidden></p>
@@ -682,7 +682,7 @@
         p_nunota: d.nunota, p_canhoto: foto.caminho, p_canhoto_leitura: conf.res[d.nunota] || null, p_foto_adicional: d.nunota === e.nunota && extra ? extra.caminho : null,
         p_pagamento_recebido: receberNoAto(d) ? !!rec : null, p_quando: q
       }, pos), i === 0 ? [foto].concat(extra ? [extra] : []) : []));
-      aviso(docs.length > 1 ? `${docs.length} documentos marcados como entregues.` : "Entrega registrada.");
+      aviso(docs.length > 1 ? `${docs.length} entregas registradas.` : "Entrega registrada.");
       voltarDepois(rotaId, pid);
     };
   }
@@ -780,7 +780,7 @@
       <textarea id="obs" placeholder="Ex.: portão fechado, liguei e ninguém atendeu"></textarea>
       <h2>Foto (opcional)</h2>
       ${campoFoto("f-local", "Toque para fotografar o local")}
-      <div class="obs">A parada continua na sua lista para tentar de novo depois. Se for voltar com a mercadoria para a Seu Ninico, registre <b>Devolução total</b> em cada documento.</div>
+      <div class="obs">A parada continua na sua lista para tentar de novo depois. Se for voltar com a mercadoria para a Seu Ninico, registre <b>Devolução total</b> em cada entrega.</div>
       <p id="erro" class="erro" hidden></p>
       <button class="btn" id="b-ok">Registrar tentativa</button>`;
     ligarFoto("f-local"); marcarOpcoes();
