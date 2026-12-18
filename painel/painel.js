@@ -367,6 +367,24 @@
   }
   const pendReais = c => (c && c.pendencias || []).filter(x => !x.startsWith(PEND_LOJA) && !x.startsWith("Rota ainda não concluída"));
   const kmCalc = c => c.km_fonte === "sem" ? "—" : nf(c.km) + " km" + (c.km_fonte === "ajuste" ? " (ajustado)" : "");
+  function bonusChave(c, r) {
+    if (!c || c.classe !== "FIOR") return "";
+    const auto = c.bonus_auto ? "sim" : "não";
+    const porque = !c.bonus_auto && c.devolucoes_venda ? `, ${c.devolucoes_venda} ${c.devolucoes_venda === 1 ? "nota de venda não entregue por inteiro" : "notas de venda não entregues por inteiro"}` : "";
+    return `<div class="bonus-chave" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #D5D9E0;border-radius:8px;background:#fff">
+      <label style="display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer;margin:0"><input type="checkbox" data-bonus="${esc(r.id)}" ${c.bonus ? "checked" : ""} style="width:18px;height:18px"> <b>Bônus de conclusão de rota</b></label>
+      <span class="pequeno muted">Pelo cálculo: ${auto}${porque}${c.bonus_fonte === "manual" ? ` · <b class="laranja">alterado manualmente</b>` : ""}</span>
+      <input data-bonus-motivo="${esc(r.id)}" placeholder="Motivo da alteração (opcional)" style="text-align:left;flex:1;min-width:200px;height:36px">
+    </div>`;
+  }
+  function ligarBonus(el) {
+    $$("input[data-bonus]", el).forEach(ch => ch.onchange = async () => {
+      const id = ch.dataset.bonus; const m = $(`input[data-bonus-motivo="${CSS.escape(id)}"]`, el);
+      ch.disabled = true;
+      try { await rpc("gestor_definir_bonus", { p_rota: id, p_bonus: ch.checked, p_motivo: m ? m.value : null }); aviso(ch.checked ? "Bônus ligado." : "Bônus desligado."); rotear(true); }
+      catch (e) { aviso("Não salvou: " + e.message); ch.checked = !ch.checked; ch.disabled = false; }
+    });
+  }
   function extratoHTML(c, concluida, r) {
     if (!c) return `<div class="cartao pad" id="fechamento"><h2>Valor da rota</h2><p class="sub">Sem cálculo ainda.</p></div>`;
     const comp = (c.componentes || []).map(x => `<tr><td>${esc(x.item)}</td><td class="muted">${esc(x.detalhe || "")}</td><td class="num">${reais(x.valor)}</td></tr>`).join("");
@@ -387,6 +405,7 @@
     return `<div class="cartao" id="fechamento"><div class="cartao-cab"><h2>Valor da rota${concluida ? "" : " (prévia)"}</h2><span class="pequeno muted">${esc(c.regra || "")} · tabela de preços desde ${dataBR(c.precos_desde)}</span></div>
       <div class="pad" style="display:flex;flex-direction:column;gap:12px">
         <div class="pequeno">Veículo: <b>${esc(c.veiculo || "não cadastrado")}</b> · Saída: <b>${c.saida === "diaria" ? "diária" : "recarga"}</b>${saida} · KM: <b>${kmCalc(c)}</b> · Peso carregado: <b>${kgFmt(c.peso_kg)}</b>${bonus}</div>
+        ${bonusChave(c, r)}
         <table class="t"><thead><tr><th>Item</th><th>Cálculo</th><th class="num">Valor</th></tr></thead><tbody>${comp || `<tr><td colspan="3" class="muted">Nenhum item.</td></tr>`}
           <tr><td><b>Calculado</b></td><td></td><td class="num"><b>${reais(c.calculado)}</b></td></tr>
           ${c.valor_combinado != null ? `<tr><td><b>Valor combinado</b></td><td class="muted">substitui o cálculo</td><td class="num"><b>${reais(c.valor_combinado)}</b></td></tr>` : ""}
@@ -395,7 +414,7 @@
         ${ajs ? `<div><div class="pequeno muted">Ajustes manuais</div><ul class="itens">${ajs}</ul></div>` : ""}
         <div class="filtros" style="align-items:flex-end"><label>Pedágio / descarga (R$)<input data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:140px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></label><span class="pequeno muted" style="padding-bottom:10px">Salva ao sair do campo e entra no valor da rota.</span></div>
         <form id="f-ajuste" class="filtros" style="align-items:flex-end">
-          <label>Ajuste<select name="tipo">${TIPOS_AJ.map(t => `<option value="${t[0]}" data-un="${t[2]}">${esc(t[1])}</option>`).join("")}</select></label>
+          <label>Ajuste<select name="tipo">${TIPOS_AJ.filter(t => !t[0].startsWith("bonus")).map(t => `<option value="${t[0]}" data-un="${t[2]}">${esc(t[1])}</option>`).join("")}</select></label>
           <label id="aj-valor">Valor<input name="valor" inputmode="decimal" placeholder="0,00" style="width:110px"></label>
           <label style="flex:1;min-width:220px">Motivo *<input name="motivo" required placeholder="Ex.: combinado com a logística"></label>
           <button class="btn" type="submit">Lançar ajuste</button>
@@ -403,6 +422,7 @@
       </div></div>`;
   }
   function ligarExtrato(el, id) {
+    ligarBonus(el);
     $$("input[data-pedagio]", el).forEach(inp => inp.onchange = () => salvarPedagio(inp));
     const f = $("#f-ajuste", el); if (!f) return;
     const atual = () => { const un = f.tipo.selectedOptions[0].dataset.un; $("#aj-valor", el).hidden = !un; f.valor.placeholder = un === "km" ? "km" : "0,00"; };
@@ -595,6 +615,7 @@
       <div class="pequeno" style="min-width:240px;max-width:420px">
         <div>Veículo: <b>${esc(c.veiculo || "não cadastrado")}</b> · KM: <b>${kmCalc(c)}</b> · Peso carregado: <b>${kgFmt(c.peso_kg)}</b> · Lojas com adicional: <b>${c.lojas || 0}</b></div>
         <div class="muted">Tabela de preços de ${dataBR(c.precos_desde)} · <a href="#/precos">ver tabela</a></div>
+        <div style="margin-top:8px">${bonusChave(c, r)}</div>
         ${pend ? `<div style="margin-top:8px" class="muted">Atenção</div><ul class="itens laranja">${pend}</ul>` : ""}
         ${ajs ? `<div style="margin-top:8px" class="muted">Ajustes manuais</div><ul class="itens">${ajs}</ul>` : ""}
         <div style="margin-top:8px"><a href="#/rota/${encodeURIComponent(r.id)}/fechamento">Abrir rota para lançar ajustes</a></div>
@@ -647,6 +668,7 @@
       <p class="pequeno muted">O valor é calculado quando o motorista conclui a rota, com a tabela de preços vigente na data da rota. Clique na rota para ver o extrato e lançar ajustes (valor combinado, acréscimo, desconto, bônus, KM, diária ou recarga). O pedágio / descarga pode ser digitado direto na tabela. O adicional logística por loja vem do campo AD_TICKERAD do cliente no Sankhya.</p>`;
     $$("#f-fech select").forEach(s => s.onchange = () => { filtroFech = Object.fromEntries(new FormData($("#f-fech")).entries()); rotear(true); });
     $$("input[data-pedagio]", el).forEach(inp => inp.onchange = () => salvarPedagio(inp));
+    ligarBonus(el);
     const abrir = (b, sim) => { const l = $(`tr[data-calc-de="${CSS.escape(b.dataset.calc)}"]`, el); l.hidden = !sim; b.textContent = sim ? "Fechar" : "Ver cálculo"; abertosFech[b.dataset.calc] = sim; };
     $$("button[data-calc]", el).forEach(b => { b.onclick = () => abrir(b, b.textContent !== "Fechar"); if (abertosFech[b.dataset.calc]) abrir(b, true); });
     $$("tr[data-rota]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a, input, button")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota) + "/fechamento"; });
