@@ -6,6 +6,7 @@
   "use strict";
   const C = window.CONFIG;
   const MOTIVOS_PADRAO = ["Erro de carregamento", "Produto avariado", "Recusa do cliente", "Pedido lançado errado", "Falta de pagamento", "Cliente fechado", "Ninguém para receber", "Endereço não encontrado", "Fora do horário de recebimento"];
+  const DIAS_JANELA = 14;
   const motivosDev = () => (dados.motivos && dados.motivos.length ? dados.motivos : MOTIVOS_PADRAO);
   const MOTIVOS_PROB = ["Cliente fechado", "Ninguém para receber", "Endereço não encontrado", "Fora do horário de recebimento", "Outro"];
 
@@ -49,6 +50,10 @@
   async function fotoLer(chave) {
     const db = await idb();
     return new Promise((ok, erro) => { const r = db.transaction("fotos").objectStore("fotos").get(chave); r.onsuccess = () => ok(r.result); r.onerror = () => erro(r.error); });
+  }
+  async function chavesGuardadas() {
+    const db = await idb();
+    return new Promise(ok => { const r = db.transaction("fotos").objectStore("fotos").getAllKeys(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); });
   }
   async function fotoApagar(chave) {
     const db = await idb();
@@ -142,8 +147,10 @@
   const salvarFila = () => ls.set("fila", fila);
 
   async function baixarDados() {
-    const desde = new Date(Date.now() - 2 * 864e5).toISOString();
-    const rotas = await chamar(`/rest/v1/rotas?select=*&or=(concluida_em.is.null,concluida_em.gte.${encodeURIComponent(desde)})&order=data_inicio.desc,id.desc`);
+    // rotas de até DIAS_JANELA dias atrás e as futuras (regra do Gui, 18/12)
+    const d = new Date(Date.now() - DIAS_JANELA * 864e5);
+    const desde = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const rotas = await chamar(`/rest/v1/rotas?select=*&data_inicio=gte.${desde}&order=data_inicio.desc,id.desc`);
     const entregas = {};
     if (rotas.length) {
       const lista = rotas.map(r => '"' + r.id + '"').join(",");
@@ -339,6 +346,9 @@
     if (baixandoPdfs || !sessao || !online()) return;
     baixandoPdfs = true;
     try {
+      // tira do celular os PDFs de notas que saíram da janela de dias
+      const usados = new Set(Object.values(dados.entregas).filter(e => e.danfe_arquivo).map(e => "danfe:" + e.danfe_arquivo));
+      for (const k of await chavesGuardadas()) if (String(k).startsWith("danfe:") && !usados.has(k)) await fotoApagar(k);
       const abertas = new Set(dados.rotas.filter(r => !r.concluida_em).map(r => r.id));
       for (const e of Object.values(dados.entregas)) {
         if (!e.danfe_arquivo || !abertas.has(e.rota_id)) continue;
