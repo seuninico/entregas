@@ -189,10 +189,11 @@
     }
     e.encerrada_em = q; e.pagamento_recebido = p.p_pagamento_recebido;
     if (a.fn === "registrar_entrega") {
+      if (e.substitui && dados.entregas[e.substitui] && dados.entregas[e.substitui].situacao === "aguardando_nota") dados.entregas[e.substitui].situacao = "substituida";
       e.situacao = "entregue"; e.canhoto_arquivo = p.p_canhoto; e.foto_adicional = p.p_foto_adicional; e.motivo_devolucao = null; e.peso_entregue_kg = e.peso_kg;
       e.itens.forEach(i => { i.qtd_devolvida = null; });
     } else if (a.fn === "registrar_devolucao") {
-      e.situacao = p.p_total ? "devolvida_total" : "devolvida_parcial";
+      e.situacao = p.p_total ? "devolvida_total" : p.p_refazer_nota ? "aguardando_nota" : "devolvida_parcial";
       e.motivo_devolucao = p.p_motivo; e.canhoto_arquivo = p.p_canhoto; e.foto_ocorrencia = p.p_foto; e.ocorrencia = p.p_observacao;
       let dev = 0;
       e.itens.forEach(i => {
@@ -258,13 +259,15 @@
   /* ---------- regras ---------- */
   const receberNoAto = e => e.receber_no_ato === true || (e.receber_no_ato == null && /VISTA/i.test(e.tipo_negociacao || ""));
   const docNome = e => e.tipo === "nota" && e.numnota ? `NF ${e.numnota}` : `Pedido ${e.nunota}`;
-  const encerrada = e => e.situacao && e.situacao !== "pendente";
+  // "aguardando_nota" = cliente recusou parte e a logística vai refazer a nota: ainda não encerra
+  const encerrada = e => e.situacao && e.situacao !== "pendente" && e.situacao !== "aguardando_nota";
   const entregasDa = id => Object.values(dados.entregas).filter(e => e.rota_id === id);
   function paradas(rotaId) {
     const g = new Map();
     for (const e of entregasDa(rotaId)) {
-      const k = e.seq_sugerida != null ? String(e.seq_sugerida) : "n" + e.nunota;
-      if (!g.has(k)) g.set(k, { id: k, seq: e.seq_sugerida, docs: [] });
+      const base = e.substitui && dados.entregas[e.substitui] ? dados.entregas[e.substitui] : e; // nota nova fica na parada da antiga
+      const k = base.seq_sugerida != null ? String(base.seq_sugerida) : "n" + base.nunota;
+      if (!g.has(k)) g.set(k, { id: k, seq: base.seq_sugerida, docs: [] });
       g.get(k).docs.push(e);
     }
     const l = Array.from(g.values());
@@ -272,7 +275,7 @@
     return l.sort((a, b) => (a.feita - b.feita) || ((a.seq ?? 1e9) - (b.seq ?? 1e9)));
   }
   function totais(rotaId) {
-    const es = entregasDa(rotaId);
+    const es = entregasDa(rotaId).filter(e => !e.substitui); // nota nova não duplica a antiga
     const t = { docs: es.length, feitos: 0, kg: 0, kgEnc: 0, kgEnt: 0, valor: 0, receber: 0, receberQtd: 0 };
     for (const e of es) {
       t.kg += +e.peso_kg || 0; t.valor += +e.valor || 0;
@@ -300,6 +303,8 @@
     if (e.situacao === "entregue") return `<span class="etq verde">Entregue ${horaBR(e.encerrada_em)}</span>`;
     if (e.situacao === "devolvida_total") return `<span class="etq lar">Devolução total</span>`;
     if (e.situacao === "devolvida_parcial") return `<span class="etq lar">Devolução parcial</span>`;
+    if (e.situacao === "aguardando_nota") return `<span class="etq lar">Aguardando nota nova</span>`;
+    if (e.situacao === "substituida") return `<span class="etq cinza">Substituída</span>`;
     if ((e.problemas || []).length) return `<span class="etq lar">Tentativa: ${esc(e.problemas[e.problemas.length - 1].motivo)}</span>`;
     return `<span class="etq cinza">A entregar</span>`;
   }
@@ -544,9 +549,12 @@
     const bloqueada = !!r.concluida_em || !r.iniciada_em;
     const doc = e => {
       const rec = receberNoAto(e);
-      const corrigir = encerrada(e) && !bloqueada;
+      const corrigir = (encerrada(e) || e.situacao === "aguardando_nota") && e.situacao !== "substituida" && !bloqueada;
       return `<div class="cartao">
         <div class="linha"><b>${docNome(e)}</b>${situacaoEtq(e)}</div>
+        ${e.substitui && dados.entregas[e.substitui] ? `<p class="sub"><b>Nota nova</b>, no lugar da ${docNome(dados.entregas[e.substitui])}. O cliente assina o canhoto desta.</p>` : ""}
+        ${e.situacao === "aguardando_nota" ? `<div class="receber">A logística vai cancelar esta nota e emitir outra sem os itens recusados. A nota nova aparece nesta parada em até 10 minutos: toque em ↻ no alto para atualizar.</div>` : ""}
+        ${e.situacao === "substituida" && e.substituida_por && dados.entregas[e.substituida_por] ? `<p class="sub">Substituída pela ${docNome(dados.entregas[e.substituida_por])}.</p>` : ""}
         <p class="sub">Nº único ${esc(e.nunota)} · ${qtdResumo([e])}${e.volumes ? " · " + nf(e.volumes) + " vol." : ""}</p>
         <div class="linha"><span>Valor do documento</span><span class="num">${reais(e.valor)}</span></div>
         ${e.tipo_negociacao ? `<p class="sub">Pagamento: ${esc(e.tipo_negociacao)}</p>` : ""}
@@ -556,7 +564,7 @@
         ${e.danfe_arquivo ? `<button class="btn sec b-pdf" data-nunota="${e.nunota}">Ver nota (PDF)</button>` : ""}
         ${e.motivo_devolucao ? `<p><b>Motivo:</b> ${esc(e.motivo_devolucao)}</p>` : ""}
         <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
-        ${!encerrada(e) && !bloqueada ? `<div class="dupla">
+        ${!encerrada(e) && e.situacao !== "aguardando_nota" && !bloqueada ? `<div class="dupla">
             <a class="btn verde" href="#entregue/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Entregue</a>
             <a class="btn lar" href="#devolucao/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Devolução</a></div>` : ""}
         ${corrigir ? `<details><summary class="sub">Corrigir esta baixa</summary><div class="dupla">
@@ -660,6 +668,7 @@
         ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc(i.produto)}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
         <input type="number" inputmode="decimal" min="0" max="${esc(i.qtd)}" step="any" id="q-${i.sequencia}" data-seq="${i.sequencia}" data-max="${esc(i.qtd)}" placeholder="0"></div>`).join("")}
       </div></div>
+      ${!e.substitui && e.tipo === "nota" ? `<div id="bloco-refazer" hidden><label class="opcao"><input type="checkbox" id="refazer"><span><b>Logística vai refazer a nota</b><br><span class="sub">A nota é cancelada e sai outra sem os itens recusados. O cliente assina o canhoto da nota nova.</span></span></label></div>` : ""}
       <h2>Motivo</h2>
       ${opcoes("motivo", motivosDev())}
       <h2>Foto <span class="sub">(opcional: mercadoria avariada, local fechado etc.)</span></h2>
@@ -676,9 +685,17 @@
     const tipo = () => ($("input[name=tipo]:checked") || {}).value;
     $$("input[name=tipo]").forEach(i => i.addEventListener("change", () => {
       $("#itens-dev").hidden = tipo() !== "parcial";
-      $("#bloco-rec") && ($("#bloco-rec").hidden = tipo() !== "parcial");
-      $("#tit-canhoto").innerHTML = tipo() === "parcial" ? "Foto do canhoto <span class=\"sub\">(obrigatória)</span>" : "Foto do canhoto <span class=\"sub\">(se o cliente assinou)</span>";
+      $("#bloco-refazer") && ($("#bloco-refazer").hidden = tipo() !== "parcial");
+      ajustarCanhoto();
     }));
+    const refazer = () => tipo() === "parcial" && !!($("#refazer") && $("#refazer").checked);
+    function ajustarCanhoto() {
+      const r = refazer();
+      $("#bloco-rec") && ($("#bloco-rec").hidden = tipo() !== "parcial" || r);
+      $("#lf-f-canhoto").hidden = r;
+      $("#tit-canhoto").innerHTML = r ? "Canhoto: será o da nota nova" : tipo() === "parcial" ? "Foto do canhoto <span class=\"sub\">(obrigatória)</span>" : "Foto do canhoto <span class=\"sub\">(se o cliente assinou)</span>";
+    }
+    $("#refazer") && $("#refazer").addEventListener("change", ajustarCanhoto);
     $("#b-ok").onclick = async () => {
       const err = $("#erro"), falha = m => { err.textContent = m; err.hidden = false; };
       err.hidden = true;
@@ -691,21 +708,21 @@
         if (itens.some(i => i.qtd_devolvida < 0 || i.qtd_devolvida > i.max)) return falha("A quantidade devolvida não pode ser maior que a que saiu.");
         itens = itens.filter(i => i.qtd_devolvida > 0).map(({ sequencia, qtd_devolvida }) => ({ sequencia, qtd_devolvida }));
         if (!itens.length) return falha("Informe quanto voltou de pelo menos um item.");
-        if (!fotosTela["f-canhoto"]) return falha("Na devolução parcial, tire a foto do canhoto.");
+        if (!refazer() && !fotosTela["f-canhoto"]) return falha("Na devolução parcial, tire a foto do canhoto.");
       }
       $("#b-ok").disabled = true;
       const fotos = [];
       let canhoto = null, merc = null;
-      if (fotosTela["f-canhoto"]) { const f = await guardarFoto(rotaId, "f-canhoto", e.nunota + "-canhoto"); fotos.push(f); canhoto = f.caminho; }
+      if (fotosTela["f-canhoto"] && !refazer()) { const f = await guardarFoto(rotaId, "f-canhoto", e.nunota + "-canhoto"); fotos.push(f); canhoto = f.caminho; }
       if (fotosTela["f-merc"]) { const f = await guardarFoto(rotaId, "f-merc", e.nunota + "-devolucao"); fotos.push(f); merc = f.caminho; }
       const pos = await pegarPosicao();
       enfileirar("registrar_devolucao", Object.assign({
         p_nunota: e.nunota, p_total: t === "total", p_motivo: motivo, p_itens: itens, p_foto: merc, p_canhoto: canhoto,
         p_observacao: $("#obs").value.trim() || null,
-        p_pagamento_recebido: receberNoAto(e) && t === "parcial" ? !!($("#recebido") && $("#recebido").checked) : null,
-        p_quando: agoraISO()
+        p_pagamento_recebido: receberNoAto(e) && t === "parcial" && !refazer() ? !!($("#recebido") && $("#recebido").checked) : null,
+        p_quando: agoraISO(), p_refazer_nota: refazer()
       }, pos), fotos);
-      aviso("Devolução registrada.");
+      aviso(refazer() ? "Registrado. Aguarde a nota nova nesta parada." : "Devolução registrada.");
       voltarDepois(rotaId, pid);
     };
   }
