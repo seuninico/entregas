@@ -165,8 +165,8 @@
     const p = a.args, q = p.p_quando;
     if (a.fn === "iniciar_rota" || a.fn === "concluir_rota") {
       const r = dados.rotas.find(x => x.id === p.p_rota); if (!r) return;
-      if (a.fn === "iniciar_rota") { r.iniciada_em = r.iniciada_em || q; if (p.p_km != null) r.km_saida = p.p_km; }
-      else { r.concluida_em = q; r.iniciada_em = r.iniciada_em || q; if (p.p_km != null) r.km_chegada = p.p_km; }
+      if (a.fn === "iniciar_rota") { r.iniciada_em = r.iniciada_em || q; if (p.p_km != null) { r.km_saida = p.p_km; r.foto_km_saida = p.p_foto_km; } }
+      else { r.concluida_em = q; r.iniciada_em = r.iniciada_em || q; if (p.p_km != null) { r.km_chegada = p.p_km; r.foto_km_chegada = p.p_foto_km; } }
       return;
     }
     const e = dados.entregas[p.p_nunota]; if (!e) return;
@@ -270,6 +270,11 @@
     }
     return t;
   }
+  // "CLIENTE: texto" -> nome do cliente em negrito (o nome vem sempre antes do primeiro ":")
+  const roteiroFmt = t => String(t).split(/\r?\n/).map(l => {
+    const i = l.indexOf(":");
+    return i > 0 ? `<b>${esc(l.slice(0, i))}</b>${esc(l.slice(i))}` : esc(l);
+  }).join("\n");
   function situacaoEtq(e) {
     if (e.situacao === "entregue") return `<span class="etq verde">Entregue ${horaBR(e.encerrada_em)}</span>`;
     if (e.situacao === "devolvida_total") return `<span class="etq lar">Devolução total</span>`;
@@ -306,6 +311,10 @@
     window.scrollTo(0, 0);
     if (nome === "rota" && a) return telaRota(a);
     if (nome === "parada" && a) return telaParada(a, b);
+    if (/^(entregue|devolucao|problema)$/.test(nome) && a) {
+      const r = dados.rotas.find(x => x.id === a);
+      if (!r || !r.iniciada_em || r.concluida_em) { aviso(r && !r.iniciada_em ? "Inicie a rota antes de fazer qualquer baixa." : "Rota não disponível."); location.hash = "rota/" + a; return; }
+    }
     if (nome === "entregue" && a) return telaEntregue(a, b, c);
     if (nome === "devolucao" && a) return telaDevolucao(a, b, c);
     if (nome === "problema" && a) return telaProblema(a, b);
@@ -359,7 +368,7 @@
       const t = totais(r.id);
       const est = r.concluida_em ? `<span class="etq verde">Concluída</span>` : r.iniciada_em ? `<span class="etq">Em rota</span>` : `<span class="etq cinza">Não iniciada</span>`;
       return `<a class="cartao" href="#rota/${encodeURIComponent(r.id)}">
-        <div class="linha"><b>Carga ${esc(r.ordemcarga)}</b>${est}</div>
+        <div class="linha"><b>Rota ${esc(r.ordemcarga)}</b>${est}</div>
         <p class="sub">${dataBR(r.data_inicio)} · ${esc(r.regiao || "Sem região")}</p>
         <div class="barra"><i style="width:${t.docs ? Math.round(100 * t.feitos / t.docs) : 0}%"></i></div>
         <div class="linha sub"><span>${t.feitos} de ${t.docs} documentos</span><span class="num">${kg(t.kg)}</span></div>
@@ -383,7 +392,7 @@
   function telaRota(id) {
     const r = dados.rotas.find(x => x.id === id);
     if (!r) { location.hash = "rotas"; return; }
-    topo("Carga " + r.ordemcarga, "rotas");
+    topo("Rota " + r.ordemcarga, "rotas");
     const t = totais(id), ps = paradas(id);
     const pend = ps.filter(p => !p.feita), feitas = ps.filter(p => p.feita);
     const pc = t.docs ? Math.round(100 * t.feitos / t.docs) : 0;
@@ -398,27 +407,67 @@
       </a>`;
     };
     let acao = "";
-    if (r.concluida_em) acao = `<div class="cartao"><b>Rota concluída às ${horaBR(r.concluida_em)}</b><p class="sub">Entregue ${kg(t.kgEnt)} de ${kg(t.kg)} programados.</p></div>`;
+    if (r.concluida_em) acao = `<div class="cartao"><b>Rota concluída às ${horaBR(r.concluida_em)}</b><p class="sub">Entregue ${kg(t.kgEnt)} de ${kg(t.kg)} programados.${r.km_saida != null && r.km_chegada != null ? ` Rodou ${nf(r.km_chegada - r.km_saida, 0, 1)} km.` : ""}</p></div>`;
     else if (!r.iniciada_em) acao = `<div class="cartao"><label class="campo" for="km">KM do veículo na saída (opcional)</label>
         <input id="km" type="number" inputmode="decimal" placeholder="Ex.: 85230">
-        <button class="btn" id="b-iniciar">Iniciar rota</button></div>`;
+        <div id="bloco-odo" hidden><label class="campo">Foto do odômetro (obrigatória com o KM)</label>
+        ${campoFoto("f-odometro", "Toque para fotografar o odômetro")}</div>
+        <p id="erro" class="erro" hidden></p>
+        <button class="btn" id="b-iniciar">Iniciar rota</button>
+        <p class="sub">Inicie a rota antes de fazer qualquer baixa.</p></div>`;
     else if (!pend.length) acao = `<div class="cartao"><b>Todas as entregas foram encerradas.</b>
-        <label class="campo" for="km">KM do veículo na chegada (opcional)</label>
+        ${r.km_saida != null ? `<label class="campo" for="km">KM do veículo na chegada (obrigatório)</label>
+        <p class="sub">Saída: ${nf(r.km_saida, 0, 1)} km</p>
         <input id="km" type="number" inputmode="decimal">
+        <label class="campo">Foto do odômetro na chegada (obrigatória)</label>
+        ${campoFoto("f-odometro", "Toque para fotografar o odômetro")}` : ""}
+        <p id="erro" class="erro" hidden></p>
         <button class="btn verde" id="b-concluir">Concluir rota</button></div>`;
     tela().innerHTML = `
       <p class="sub">${dataBR(r.data_inicio)} · ${esc(r.regiao || "Sem região")}${r.iniciada_em ? " · saiu " + horaBR(r.iniciada_em) : ""}</p>
       <div class="resumo"><div><b>${t.feitos}/${t.docs}</b><span>documentos</span></div><div><b>${nf(t.kg, 0)}</b><span>kg na carga</span></div><div><b>${nf(t.valor, 0)}</b><span>R$ em notas</span></div></div>
       <div class="barra"><i style="width:${pc}%"></i></div>
       ${t.receberQtd ? `<div class="receber">${t.receberQtd} documento(s) à vista ainda a receber: ${reais(t.receber)}</div>` : ""}
-      ${r.roteiro ? `<h2>Observações da rota</h2><div class="obs">${esc(r.roteiro)}</div>` : ""}
+      ${r.roteiro ? `<h2>Observações da rota</h2><div class="obs">${roteiroFmt(r.roteiro)}</div>` : ""}
       ${acao}
       ${pend.length ? `<h2>A fazer (${pend.length})</h2>${pend.map(linhaParada).join("")}` : ""}
       ${feitas.length ? `<h2>Encerradas (${feitas.length})</h2>${feitas.map(linhaParada).join("")}` : ""}
       <p class="sub">A ordem é só sugestão. Entregue na ordem que for melhor.</p>`;
     const km = () => { const v = $("#km") && $("#km").value; return v ? Number(String(v).replace(",", ".")) : null; };
-    $("#b-iniciar") && ($("#b-iniciar").onclick = () => { enfileirar("iniciar_rota", { p_rota: id, p_km: km(), p_quando: agoraISO() }); aviso("Rota iniciada. Boa viagem!"); desenhar(); });
-    $("#b-concluir") && ($("#b-concluir").onclick = () => { enfileirar("concluir_rota", { p_rota: id, p_km: km(), p_quando: agoraISO() }); aviso("Rota concluída. Obrigado!"); desenhar(); });
+    if ($("#b-iniciar")) {
+      ligarFoto("f-odometro");
+      $("#km").addEventListener("input", () => { $("#bloco-odo").hidden = !$("#km").value; });
+      $("#b-iniciar").onclick = async () => {
+        const err = $("#erro"); err.hidden = true;
+        const k = km();
+        if (k != null && !(k > 0)) { err.textContent = "KM inválido."; err.hidden = false; return; }
+        if (k != null && !fotosTela["f-odometro"]) { err.textContent = "Tire a foto do odômetro para registrar o KM."; err.hidden = false; return; }
+        $("#b-iniciar").disabled = true;
+        const fotos = [];
+        if (k != null) fotos.push(await guardarFoto(id, "f-odometro", "odometro-saida"));
+        enfileirar("iniciar_rota", { p_rota: id, p_km: k, p_foto_km: fotos[0] ? fotos[0].caminho : null, p_quando: agoraISO() }, fotos);
+        aviso("Rota iniciada. Boa viagem!"); desenhar();
+      };
+    }
+    if ($("#b-concluir")) {
+      ligarFoto("f-odometro");
+      $("#b-concluir").onclick = async () => {
+        const err = $("#erro"), falha = m => { err.textContent = m; err.hidden = false; };
+        err.hidden = true;
+        const fotos = [];
+        let k = null;
+        if (r.km_saida != null) {
+          k = km();
+          if (k == null) return falha("Informe o KM de chegada.");
+          if (k < r.km_saida) return falha(`O KM de chegada não pode ser menor que o de saída (${nf(r.km_saida, 0, 1)}).`);
+          if (!fotosTela["f-odometro"]) return falha("Tire a foto do odômetro na chegada.");
+          $("#b-concluir").disabled = true;
+          fotos.push(await guardarFoto(id, "f-odometro", "odometro-chegada"));
+        }
+        enfileirar("concluir_rota", { p_rota: id, p_km: k, p_foto_km: fotos[0] ? fotos[0].caminho : null, p_quando: agoraISO() }, fotos);
+        aviso("Rota concluída. Obrigado!"); desenhar();
+      };
+    }
   }
 
   function acharParada(rotaId, pid) { return paradas(rotaId).find(p => p.id === pid); }
@@ -429,7 +478,7 @@
     topo(p.cliente, "rota/" + rotaId);
     const e0 = p.e, fone = soDigitos(e0.telefone);
     const destino = encodeURIComponent(e0.endereco || [e0.cidade, e0.uf].join(" "));
-    const bloqueada = !!r.concluida_em;
+    const bloqueada = !!r.concluida_em || !r.iniciada_em;
     const doc = e => {
       const rec = receberNoAto(e);
       const corrigir = encerrada(e) && !bloqueada;
@@ -459,6 +508,7 @@
         ${fone ? `<a class="btn sec" href="tel:${fone}">Ligar ${esc(e0.telefone)}</a>` : `<span></span>`}
       </div>
       ${(e0.problemas || []).length ? `<div class="obs">Tentativas anteriores: ${e0.problemas.map(o => esc(horaBR(o.ocorrido_em) + " " + o.motivo)).join("; ")}</div>` : ""}
+      ${!r.iniciada_em ? `<div class="receber">Inicie a rota antes de fazer qualquer baixa.</div><a class="btn" href="#rota/${encodeURIComponent(rotaId)}">Ir para o início da rota</a>` : ""}
       <h2>${p.docs.length} documento(s) nesta parada</h2>
       ${p.docs.map(doc).join("")}
       ${!p.feita && !bloqueada ? `<a class="btn claro" href="#problema/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}">Não consegui entregar agora</a>` : ""}`;
