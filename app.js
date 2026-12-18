@@ -5,7 +5,8 @@
 (function () {
   "use strict";
   const C = window.CONFIG;
-  const MOTIVOS_DEV = ["Erro de carregamento", "Produto avariado", "Recusa do cliente", "Pedido lançado errado", "Falta de pagamento"];
+  const MOTIVOS_PADRAO = ["Erro de carregamento", "Produto avariado", "Recusa do cliente", "Pedido lançado errado", "Falta de pagamento", "Cliente fechado", "Ninguém para receber", "Endereço não encontrado", "Fora do horário de recebimento"];
+  const motivosDev = () => (dados.motivos && dados.motivos.length ? dados.motivos : MOTIVOS_PADRAO);
   const MOTIVOS_PROB = ["Cliente fechado", "Ninguém para receber", "Endereço não encontrado", "Fora do horário de recebimento", "Outro"];
 
   /* ---------- utilidades ---------- */
@@ -155,7 +156,9 @@
         entregas[e.nunota] = e;
       }
     }
-    dados = { rotas, entregas, atualizado_em: agoraISO() };
+    let motivos = dados.motivos || null;
+    try { const ms = await chamar("/rest/v1/motivos_devolucao?select=motivo&ativo=eq.true&order=ordem.asc"); if (ms && ms.length) motivos = ms.map(m => m.motivo); } catch (e) { if (e instanceof ErroRede) throw e; }
+    dados = { rotas, entregas, motivos, atualizado_em: agoraISO() };
     for (const a of fila) aplicar(a); // o que ainda não subiu continua aparecendo como feito
     salvarDados();
   }
@@ -178,7 +181,7 @@
     }
     e.encerrada_em = q; e.pagamento_recebido = p.p_pagamento_recebido;
     if (a.fn === "registrar_entrega") {
-      e.situacao = "entregue"; e.canhoto_arquivo = p.p_canhoto; e.motivo_devolucao = null; e.peso_entregue_kg = e.peso_kg;
+      e.situacao = "entregue"; e.canhoto_arquivo = p.p_canhoto; e.foto_adicional = p.p_foto_adicional; e.motivo_devolucao = null; e.peso_entregue_kg = e.peso_kg;
       e.itens.forEach(i => { i.qtd_devolvida = null; });
     } else if (a.fn === "registrar_devolucao") {
       e.situacao = p.p_total ? "devolvida_total" : "devolvida_parcial";
@@ -275,6 +278,16 @@
     const i = l.indexOf(":");
     return i > 0 ? `<b>${esc(l.slice(0, i))}</b>${esc(l.slice(i))}` : esc(l);
   }).join("\n");
+  // Total para mostrar: caixas somadas; o que não é caixa vai em kg
+  function qtdResumo(docs) {
+    let cx = 0, kgSolto = 0, temCx = false;
+    docs.forEach(d => (d.itens || []).forEach(i => {
+      if (String(i.unidade || "").toUpperCase() === "CX") { cx += +i.qtd || 0; temCx = true; }
+      else kgSolto += String(i.unidade || "").toUpperCase() === "KG" ? (+i.qtd || 0) : (+i.peso_kg || 0);
+    }));
+    if (!temCx && !kgSolto) return kg(docs.reduce((s, d) => s + (+d.peso_kg || 0), 0));
+    return [temCx ? nf(cx, 0, 2) + " CX" : "", kgSolto ? kg(kgSolto) : ""].filter(Boolean).join(" + ");
+  }
   function situacaoEtq(e) {
     if (e.situacao === "entregue") return `<span class="etq verde">Entregue ${horaBR(e.encerrada_em)}</span>`;
     if (e.situacao === "devolvida_total") return `<span class="etq lar">Devolução total</span>`;
@@ -317,7 +330,6 @@
     }
     if (nome === "entregue" && a) return telaEntregue(a, b, c);
     if (nome === "devolucao" && a) return telaDevolucao(a, b, c);
-    if (nome === "problema" && a) return telaProblema(a, b);
     return telaRotas();
   }
   window.addEventListener("hashchange", desenhar);
@@ -397,10 +409,10 @@
     const pend = ps.filter(p => !p.feita), feitas = ps.filter(p => p.feita);
     const pc = t.docs ? Math.round(100 * t.feitos / t.docs) : 0;
     const linhaParada = p => {
-      const valor = p.docs.reduce((s, e) => s + (+e.valor || 0), 0), peso = p.docs.reduce((s, e) => s + (+e.peso_kg || 0), 0);
+      const valor = p.docs.reduce((s, e) => s + (+e.valor || 0), 0);
       const rec = p.docs.filter(receberNoAto).filter(e => !encerrada(e));
       return `<a class="cartao ${p.feita ? "feito" : ""}" href="#parada/${encodeURIComponent(id)}/${encodeURIComponent(p.id)}">
-        <div class="linha"><b>${p.seq != null ? esc(p.seq) + ". " : ""}${esc(p.cliente)}</b><span class="num">${kg(peso)}</span></div>
+        <div class="linha"><b>${p.seq != null ? esc(p.seq) + ". " : ""}${esc(p.cliente)}</b><span class="num">${qtdResumo(p.docs)}</span></div>
         <p class="sub">${esc([p.e.bairro, p.e.cidade].filter(Boolean).join(" · "))}</p>
         <div class="linha"><span class="sub">${p.docs.length} doc. · ${reais(valor)}</span>${p.docs.length === 1 ? situacaoEtq(p.docs[0]) : (p.feita ? `<span class="etq verde">Encerrada</span>` : `<span class="etq cinza">${p.docs.filter(encerrada).length}/${p.docs.length} encerrados</span>`)}</div>
         ${rec.length ? `<div class="receber">Receber ${reais(rec.reduce((s, e) => s + (+e.valor || 0), 0))} no ato</div>` : ""}
@@ -484,7 +496,7 @@
       const corrigir = encerrada(e) && !bloqueada;
       return `<div class="cartao">
         <div class="linha"><b>${docNome(e)}</b>${situacaoEtq(e)}</div>
-        <p class="sub">Nº único ${esc(e.nunota)} · ${kg(e.peso_kg)}${e.volumes ? " · " + nf(e.volumes) + " vol." : ""}</p>
+        <p class="sub">Nº único ${esc(e.nunota)} · ${qtdResumo([e])}${e.volumes ? " · " + nf(e.volumes) + " vol." : ""}</p>
         <div class="linha"><span>Valor do documento</span><span class="num">${reais(e.valor)}</span></div>
         ${e.tipo_negociacao ? `<p class="sub">Pagamento: ${esc(e.tipo_negociacao)}</p>` : ""}
         ${rec && !encerrada(e) ? `<div class="receber">À VISTA: receber ${reais(e.valor)} do cliente na entrega</div>` : ""}
@@ -511,7 +523,7 @@
       ${!r.iniciada_em ? `<div class="receber">Inicie a rota antes de fazer qualquer baixa.</div><a class="btn" href="#rota/${encodeURIComponent(rotaId)}">Ir para o início da rota</a>` : ""}
       <h2>${p.docs.length} documento(s) nesta parada</h2>
       ${p.docs.map(doc).join("")}
-      ${!p.feita && !bloqueada ? `<a class="btn claro" href="#problema/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}">Não consegui entregar agora</a>` : ""}`;
+      `;
   }
 
   // campo de foto reutilizável
@@ -551,12 +563,14 @@
       <h1>${docNome(e)}</h1><p class="sub">${esc(e.cliente)} · ${reais(e.valor)}</p>
       <h2>Foto do canhoto assinado</h2>
       ${campoFoto("f-canhoto", "Toque para fotografar o canhoto")}
+      <h2>Foto adicional <span class="sub">(opcional)</span></h2>
+      ${campoFoto("f-extra", "Toque para tirar outra foto")}
       ${outros.length ? `<h2>Mesmo canhoto vale para:</h2><p class="sub">Marque só se o mesmo canhoto cobre estes documentos.</p>${outros.map(o => `<label class="opcao"><input type="checkbox" class="outro" value="${o.nunota}"><span>${docNome(o)} · ${reais(o.valor)}</span></label>`).join("")}` : ""}
       ${recs.length ? `<div class="receber">À VISTA: receber ${reais(recs.reduce((s, d) => s + (+d.valor || 0), 0))} de ${recs.map(docNome).join(", ")}</div>
         <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label>` : ""}
       <p id="erro" class="erro" hidden></p>
       <button class="btn verde" id="b-ok">Confirmar entrega</button>`;
-    ligarFoto("f-canhoto"); marcarOpcoes();
+    ligarFoto("f-canhoto"); ligarFoto("f-extra"); marcarOpcoes();
     $("#b-ok").onclick = async () => {
       const err = $("#erro"); err.hidden = true;
       if (!fotosTela["f-canhoto"]) { err.textContent = "Tire a foto do canhoto para confirmar."; err.hidden = false; return; }
@@ -565,11 +579,12 @@
       if (docs.some(receberNoAto) && !rec && !confirm("Você NÃO marcou que recebeu o valor. Se o cliente não pagou, o certo é registrar Devolução por falta de pagamento. Confirmar a entrega assim mesmo?")) return;
       $("#b-ok").disabled = true;
       const foto = await guardarFoto(rotaId, "f-canhoto", (docs.length > 1 ? "parada" : e.nunota) + "-canhoto");
+      const extra = fotosTela["f-extra"] ? await guardarFoto(rotaId, "f-extra", e.nunota + "-adicional") : null;
       const pos = await pegarPosicao(), q = agoraISO();
       docs.forEach((d, i) => enfileirar("registrar_entrega", Object.assign({
-        p_nunota: d.nunota, p_canhoto: foto.caminho,
+        p_nunota: d.nunota, p_canhoto: foto.caminho, p_foto_adicional: d.nunota === e.nunota && extra ? extra.caminho : null,
         p_pagamento_recebido: receberNoAto(d) ? !!rec : null, p_quando: q
-      }, pos), i === 0 ? [foto] : []));
+      }, pos), i === 0 ? [foto].concat(extra ? [extra] : []) : []));
       aviso(docs.length > 1 ? `${docs.length} documentos marcados como entregues.` : "Entrega registrada.");
       voltarDepois(rotaId, pid);
     };
@@ -593,9 +608,9 @@
         <input type="number" inputmode="decimal" min="0" max="${esc(i.qtd)}" step="any" id="q-${i.sequencia}" data-seq="${i.sequencia}" data-max="${esc(i.qtd)}" placeholder="0"></div>`).join("")}
       </div></div>
       <h2>Motivo</h2>
-      ${opcoes("motivo", MOTIVOS_DEV)}
-      <h2>Foto da mercadoria <span class="sub">(recomendado se estiver avariada)</span></h2>
-      ${campoFoto("f-merc", "Toque para fotografar a mercadoria")}
+      ${opcoes("motivo", motivosDev())}
+      <h2>Foto <span class="sub">(opcional: mercadoria avariada, local fechado etc.)</span></h2>
+      ${campoFoto("f-merc", "Toque para tirar a foto")}
       <h2 id="tit-canhoto">Foto do canhoto</h2>
       ${campoFoto("f-canhoto", "Toque para fotografar o canhoto")}
       ${receberNoAto(e) ? `<div id="bloco-rec" hidden><div class="receber">À VISTA: receba o valor do que ficou com o cliente</div>
