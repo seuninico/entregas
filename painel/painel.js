@@ -580,6 +580,26 @@
   }
 
   /* ---------- tela: fechamentos ---------- */
+  const abertosFech = {};
+  function calculoCurto(c, r) {
+    if (!c || !c.componentes) return `<span class="muted">Sem cálculo.</span>`;
+    const linhas = c.componentes.map(x => `<tr><td>${esc(x.item)}</td><td class="muted">${esc(x.detalhe || "")}</td><td class="num">${reais(x.valor)}</td></tr>`).join("");
+    const pend = (c.pendencias || []).map(x => `<li>${esc(x)}</li>`).join("");
+    const valAj = a => a.valor == null || a.tipo.startsWith("bonus") || a.tipo.startsWith("saida") ? "" : " · " + (a.tipo === "km" ? nf(a.valor) + " km" : reais(a.valor));
+    const ajs = (c.ajustes || []).map(a => `<li>${esc(nomeAj(a.tipo))}${valAj(a)} · ${esc(a.motivo)} <span class="muted">(${esc(a.autor || "gestor")})</span></li>`).join("");
+    return `<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;padding:4px 0">
+      <table class="t" style="max-width:560px;background:#fff"><thead><tr><th>${esc(c.regra || "")}${c.saida !== c.saida_auto ? " (saída ajustada)" : ""}</th><th>Cálculo</th><th class="num">Valor</th></tr></thead><tbody>${linhas || `<tr><td colspan="3" class="muted">Nenhum item.</td></tr>`}
+        <tr><td><b>Calculado</b></td><td></td><td class="num"><b>${reais(c.calculado)}</b></td></tr>
+        ${c.valor_combinado != null ? `<tr><td><b>Valor combinado</b></td><td class="muted">substitui o cálculo</td><td class="num"><b>${reais(c.valor_combinado)}</b></td></tr>` : ""}
+        <tr><td><b>A pagar</b></td><td></td><td class="num"><b>${reais(c.total)}</b></td></tr></tbody></table>
+      <div class="pequeno" style="min-width:240px;max-width:420px">
+        <div>Veículo: <b>${esc(c.veiculo || "não cadastrado")}</b> · KM: <b>${kmCalc(c)}</b> · Peso carregado: <b>${kgFmt(c.peso_kg)}</b> · Lojas com adicional: <b>${c.lojas || 0}</b></div>
+        <div class="muted">Tabela de preços de ${dataBR(c.precos_desde)} · <a href="#/precos">ver tabela</a></div>
+        ${pend ? `<div style="margin-top:8px" class="muted">Atenção</div><ul class="itens laranja">${pend}</ul>` : ""}
+        ${ajs ? `<div style="margin-top:8px" class="muted">Ajustes manuais</div><ul class="itens">${ajs}</ul>` : ""}
+        <div style="margin-top:8px"><a href="#/rota/${encodeURIComponent(r.id)}/fechamento">Abrir rota para lançar ajustes</a></div>
+      </div></div>`;
+  }
   let filtroFech = { periodo: "mes", motorista: "", regiao: "", situacao: "" };
   function intervalo(p) {
     const h = hoje(); const [a, m] = h.split("-").map(Number);
@@ -607,7 +627,7 @@
     cache.fech = conc;
     el.innerHTML = `
       <div class="topo"><div><div class="kicker">Fechamentos</div><h1>Fechamentos</h1><p class="sub">Rotas concluídas de ${dataBR(de)} a ${dataBR(ate)} e o valor de cada uma, calculado pelas regras de precificação</p></div>
-        <button class="btn2" type="button" id="exportar">Exportar planilha (CSV)</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn2" href="#/precos">Tabela de preços</a><button class="btn2" type="button" id="exportar">Exportar planilha (CSV)</button></div></div>
       <form class="cartao pad filtros" id="f-fech">
         <label>Período<select name="periodo">${opcoes([["semana", "Semana atual"], ["mes", "Mês atual"], ["mes_ant", "Mês anterior"], ["30", "Últimos 30 dias"]], filtroFech.periodo)}</select></label>
         <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], filtroFech.motorista)}</select></label>
@@ -620,13 +640,16 @@
         ${conc.map(r => { const c = r.calculo || {}; const s = sitDe(r); const pend = pendReais(c);
           return `<tr class="clicavel" data-rota="${esc(r.id)}"><td><a class="oc" href="#/rota/${encodeURIComponent(r.id)}/fechamento">${r.ordemcarga}</a></td><td>${dataBR(r.data_inicio)}</td><td>${esc(r.motorista || "")}</td><td>${esc(r.regiao || "—")}</td><td>${esc(c.regra || "—")}</td>
             <td class="num">${r.qtd_encerradas}/${r.qtd_documentos}${(devPor[r.id] || []).length ? ` <span class="pequeno laranja">${(devPor[r.id] || []).length} dev.</span>` : ""}</td><td class="num">${kgFmt(c.peso_kg)}</td><td class="num">${kgFmt(r.peso_entregue_kg)} <span class="pequeno muted">${pct(r.peso_entregue_kg, r.peso_programado_kg)}</span></td>
-            <td class="num">${r.calculo ? kmCalc(c) : "—"}</td><td>${c.classe === "FIOR" ? (c.bonus ? "Sim" : "Não") : "—"}</td><td class="num"><input aria-label="Pedágio ou descarga da rota ${r.ordemcarga}" data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:90px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></td><td class="num">${reais(c.calculado)}</td><td class="num"><b>${reais(c.total)}</b>${c.valor_combinado != null ? '<div class="pequeno muted">combinado</div>' : ""}</td>
-            <td class="num">${c.total != null && Number(r.peso_entregue_kg) ? reais(c.total / r.peso_entregue_kg) : "—"}</td><td title="${esc(pend.join(" "))}">${chipS[s]}</td></tr>`; }).join("")}
+            <td class="num">${r.calculo ? kmCalc(c) : "—"}</td><td>${c.classe === "FIOR" ? (c.bonus ? "Sim" : "Não") : "—"}</td><td class="num"><input aria-label="Pedágio ou descarga da rota ${r.ordemcarga}" data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:90px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></td><td class="num">${reais(c.calculado)}</td><td class="num"><b>${reais(c.total)}</b>${c.valor_combinado != null ? '<div class="pequeno muted">combinado</div>' : ""}<div><button type="button" class="lnk pequeno" data-calc="${esc(r.id)}">Ver cálculo</button></div></td>
+            <td class="num">${c.total != null && Number(r.peso_entregue_kg) ? reais(c.total / r.peso_entregue_kg) : "—"}</td><td title="${esc(pend.join(" "))}">${chipS[s]}</td></tr>
+            <tr class="calc-linha" data-calc-de="${esc(r.id)}" hidden><td colspan="15" style="background:#F7F8FA">${calculoCurto(c, r)}</td></tr>`; }).join("")}
       </tbody></table></div>` : `<div class="vazio">Nenhuma rota concluída nesse período.</div>`}</div>
       <p class="pequeno muted">O valor é calculado quando o motorista conclui a rota, com a tabela de preços vigente na data da rota. Clique na rota para ver o extrato e lançar ajustes (valor combinado, acréscimo, desconto, bônus, KM, diária ou recarga). O pedágio / descarga pode ser digitado direto na tabela. O adicional logística por loja vem do campo AD_TICKERAD do cliente no Sankhya.</p>`;
     $$("#f-fech select").forEach(s => s.onchange = () => { filtroFech = Object.fromEntries(new FormData($("#f-fech")).entries()); rotear(true); });
     $$("input[data-pedagio]", el).forEach(inp => inp.onchange = () => salvarPedagio(inp));
-    $$("tr[data-rota]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a, input")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota) + "/fechamento"; });
+    const abrir = (b, sim) => { const l = $(`tr[data-calc-de="${CSS.escape(b.dataset.calc)}"]`, el); l.hidden = !sim; b.textContent = sim ? "Fechar" : "Ver cálculo"; abertosFech[b.dataset.calc] = sim; };
+    $$("button[data-calc]", el).forEach(b => { b.onclick = () => abrir(b, b.textContent !== "Fechar"); if (abertosFech[b.dataset.calc]) abrir(b, true); });
+    $$("tr[data-rota]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a, input, button")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota) + "/fechamento"; });
     $("#exportar").onclick = () => exportarCSV(cache.fech, devPor);
   }
   function exportarCSV(rotas, devPor) {
@@ -641,6 +664,62 @@
     const csv = "\ufeff" + [cab, ...linhas].map(l => l.map(c => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     a.download = `fechamento-${hoje()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  /* ---------- tela: tabela de preços ---------- */
+  const CAMPOS_PRECO = [
+    ["fior_diaria", "Diária", "R$", "Paga na 1ª saída do dia (diária)."],
+    ["fior_franquia_km", "Franquia de KM", "km", "KM incluído na diária; acima disso paga KM excedente."],
+    ["fior_km", "KM excedente", "R$/km", "Por km rodado acima da franquia."],
+    ["recarga_kg", "Peso na recarga", "R$/kg", "Por kg carregado nas saídas seguintes do dia (sem diária)."],
+    ["bonus", "Bônus de conclusão de rota", "R$", "Quando a rota é 100% entregue (nenhuma nota de venda devolvida)."],
+    ["hr_kg", "Peso (BH / região)", "R$/kg", "Por kg carregado quando a rota não é viagem."],
+    ["hr_viagem_km", "Viagem a partir de", "km", "Acima desse KM a rota é paga como viagem."],
+    ["hr_km", "KM na viagem", "R$/km", "Sobre o KM inteiro rodado, sem franquia, no lugar do peso."],
+    ["loja", "Adicional logística por loja", "R$", "Por entrega feita em cliente com AD_TICKERAD = S. Vale para todos os veículos."]
+  ];
+  async function telaPrecos(el) {
+    el.innerHTML = carregando("Tabela de preços");
+    const tabs = await chamar("/rest/v1/precos_rota?select=*&order=vigente_desde.desc");
+    const h = hoje();
+    const atual = tabs.find(t => t.vigente_desde <= h) || tabs[tabs.length - 1] || {};
+    const campo = c => `<label>${esc(c[1])} <span class="pequeno muted">(${c[2]})</span><input name="${c[0]}" inputmode="decimal" required value="${atual[c[0]] != null ? nf(atual[c[0]], c[2].startsWith("R$") ? 2 : 0, 2) : ""}"><span class="pequeno muted" style="font-weight:400">${esc(c[3])}</span></label>`;
+    const grupo = (tit, chaves, extra) => `<section class="cartao secao"><h2>${tit}</h2>${extra || ""}<div class="grade-form">${CAMPOS_PRECO.filter(c => chaves.includes(c[0])).map(campo).join("")}</div></section>`;
+    el.innerHTML = `
+      <a class="voltar" href="#/fechamentos">‹ Voltar para fechamentos</a>
+      <div class="topo"><div><div class="kicker">Fechamentos</div><h1>Tabela de preços</h1><p class="sub">Regras e valores usados no cálculo de cada rota. Em vigor hoje: tabela de ${dataBR(atual.vigente_desde)}${atual.alterado_por ? ", salva por " + esc(atual.alterado_por) : ""}.</p></div></div>
+      <form id="f-precos" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
+        ${grupo("Fiorino", ["fior_diaria", "fior_franquia_km", "fior_km", "recarga_kg", "bonus"], `<p class="sub">1ª ordem de carga do motorista no dia = <b>diária</b>: diária + KM excedente + bônus. Saídas seguintes = <b>recarga</b>: kg carregado × valor + KM excedente + bônus.</p>`)}
+        ${grupo("HR, 3/4, VUC e Toco", ["hr_kg", "hr_viagem_km", "hr_km"], `<p class="sub">Sem diária e sem bônus. Em BH / região paga o peso carregado; em viagem paga o KM inteiro rodado (no lugar do peso).</p>`)}
+        ${grupo("Todos os veículos", ["loja"], `<p class="sub">Pedágio / descarga é digitado em cada rota no Fechamentos e somado ao valor.</p>`)}
+        <section class="cartao secao"><h2>Bônus de conclusão de rota</h2><div class="grade-form">
+          <label class="largo">TOPs que não tiram o bônus <span class="pequeno muted">(separadas por vírgula)</span><input name="tops" value="${esc((atual.tops_nao_venda || []).join(", "))}"><span class="pequeno muted" style="font-weight:400">Pedidos (troca, bonificação, reposição) já não contam. Aqui entram notas que também não devem tirar o bônus, como bonificação com nota (601).</span></label>
+        </div></section>
+        <section class="cartao secao"><h2>Salvar</h2><div class="grade-form">
+          <label>Vale a partir de *<input name="vigente_desde" type="date" required value="${h}"></label>
+          <label class="largo">Observação<input name="observacao" placeholder="Ex.: reajuste combinado com os motoristas"></label>
+          <label class="largo" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="recalcular" style="width:auto"> Recalcular rotas já concluídas a partir dessa data</label>
+        </div>
+        <p class="sub">Cada rota usa a tabela em vigor na data dela. Sem marcar a opção acima, rotas já concluídas mantêm o valor que já tinham; as próximas usam a nova tabela. Ajustes manuais das rotas são mantidos.</p>
+        <div><button class="btn" type="submit">Salvar tabela de preços</button></div></section>
+      </form>
+      <div class="cartao" style="max-width:980px;margin-top:16px"><div class="cartao-cab"><h2>Histórico</h2></div><div class="rolagem"><table class="t" style="min-width:900px"><thead><tr><th>Desde</th>${CAMPOS_PRECO.map(c => `<th class="num">${esc(c[1])}</th>`).join("")}<th>Salva por</th></tr></thead><tbody>
+        ${tabs.map(t => `<tr><td>${dataBR(t.vigente_desde)}${t === atual ? ' <span class="chip c-verde">em vigor</span>' : t.vigente_desde > h ? ' <span class="chip c-azul">futura</span>' : ""}</td>${CAMPOS_PRECO.map(c => `<td class="num">${nf(t[c[0]], 0, 2)}</td>`).join("")}<td>${esc(t.alterado_por || "—")}${t.observacao ? `<div class="pequeno muted">${esc(t.observacao)}</div>` : ""}</td></tr>`).join("")}
+      </tbody></table></div></div>`;
+    $("#f-precos").onsubmit = async ev => {
+      ev.preventDefault();
+      const f = ev.target; const p = { vigente_desde: f.vigente_desde.value, observacao: f.observacao.value };
+      for (const c of CAMPOS_PRECO) { const v = numBR(f[c[0]].value); if (v == null || isNaN(v) || v < 0) { aviso("Valor inválido em " + c[1] + "."); return; } p[c[0]] = v; }
+      const tops = f.tops.value.split(/[,;\s]+/).filter(Boolean);
+      if (tops.some(t => !/^\d+$/.test(t))) { aviso("TOPs: use só números separados por vírgula."); return; }
+      p.tops_nao_venda = tops.map(Number);
+      const btn = $("button[type=submit]", f); btn.disabled = true;
+      try {
+        const r = await rpc("gestor_salvar_precos", { p, p_recalcular: f.recalcular.checked });
+        aviso(`Tabela salva, vale a partir de ${dataBR(r.vigente_desde)}.` + (f.recalcular.checked ? ` ${r.recalculadas} ${r.recalculadas === 1 ? "rota recalculada" : "rotas recalculadas"}.` : ""), 6000);
+        rotear(true);
+      } catch (e) { aviso("Não salvou: " + e.message); btn.disabled = false; }
+    };
   }
 
   /* ---------- navegação ---------- */
@@ -658,10 +737,10 @@
     if (!sessao) { mostrarLogin(); return; }
     const h = location.hash.replace(/^#\/?/, "") || "painel";
     const [pag, arg] = h.split("/").map(decodeURIComponent);
-    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos" }[pag] || "painel";
+    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos" }[pag] || "painel";
     $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
     const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
-    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos }[pag] || telaPainel;
+    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos }[pag] || telaPainel;
     try { await tela(el, arg); }
     catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
     if (manterRolagem === true) window.scrollTo(0, y); else window.scrollTo(0, 0);
