@@ -94,7 +94,7 @@
     if (ok !== true) { sair(); throw new Error("Este login não tem acesso ao painel. Peça para cadastrarem você como gestor."); }
   }
   function sair() {
-    const s = sessao; sessao = null; ls.del("painel_sessao"); cache = {};
+    const s = sessao; sessao = null; ls.del("painel_sessao"); cache = {}; clearTimeout(vigiaT); $("#popup-alertas").hidden = true;
     if (s) fetch(C.SUPABASE_URL + "/auth/v1/logout", { method: "POST", headers: { apikey: C.SUPABASE_KEY, Authorization: "Bearer " + s.access_token } }).catch(() => { });
     mostrarLogin();
   }
@@ -159,31 +159,172 @@
     return { ms, desde, prox };
   }
 
+  const TIPOS_ALERTA = { devolucao: "Devolução", aguardando_nota: "Aguardando nota nova", canhoto: "NF não confere no canhoto", pagamento: "Pagamento à vista não recebido", tentativa: "Tentativa sem entrega", parada: "Rota parada" };
   function montarAlertas(rotas, ents, ocs) {
     const porId = Object.fromEntries(rotas.map(r => [r.id, r]));
     const lista = [];
     const ref = r => r ? `OC ${r.ordemcarga} · ${esc(r.motorista || "")}` : "";
+    const novo = (tipo, id, r, extra) => lista.push(Object.assign({ tipo, id: tipo + ":" + id, rota: r.id, oc: r.ordemcarga, motorista: r.motorista || "", forte: true }, extra));
     for (const e of ents) {
       const r = porId[e.rota_id]; if (!r) continue;
       const base = `${docNome(e)} · ${ref(r)} · ${esc(e.cliente || "")}`;
-      if (ehDevolucao(e.situacao)) lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: (e.situacao === "devolvida_total" ? "Devolução total" : "Devolução parcial") + (e.motivo_devolucao ? " · " + esc(e.motivo_devolucao) : ""), txt: base });
-      if (e.situacao === "aguardando_nota") lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Aguardando nota nova", txt: base });
-      if (e.canhoto_leitura === "nao_confere") lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Nº da nota no canhoto não confere", txt: base });
-      if (e.receber_no_ato && e.pagamento_recebido === false) lista.push({ quando: e.encerrada_em, rota: r.id, forte: true, tit: "Pagamento à vista não recebido", txt: base + " · " + reais(e.valor) });
+      const comum = { quando: e.encerrada_em, nunota: e.nunota, doc: docNome(e), cliente: e.cliente || "", txt: base };
+      if (ehDevolucao(e.situacao)) novo("devolucao", e.nunota, r, Object.assign({}, comum, { tit: (e.situacao === "devolvida_total" ? "Devolução total" : "Devolução parcial") + (e.motivo_devolucao ? " · " + esc(e.motivo_devolucao) : ""), detalhe: (e.situacao === "devolvida_total" ? "Total" : "Parcial") + (e.motivo_devolucao ? " · " + e.motivo_devolucao : "") }));
+      if (e.situacao === "aguardando_nota") novo("aguardando_nota", e.nunota, r, Object.assign({}, comum, { tit: "Aguardando nota nova", detalhe: "Logística vai refazer a nota" }));
+      if (e.canhoto_leitura === "nao_confere") novo("canhoto", e.nunota, r, Object.assign({}, comum, { tit: "Nº da nota no canhoto não confere", detalhe: "Conferir a foto do canhoto" }));
+      if (e.receber_no_ato && e.pagamento_recebido === false) novo("pagamento", e.nunota, r, Object.assign({}, comum, { tit: "Pagamento à vista não recebido", txt: base + " · " + reais(e.valor), detalhe: reais(e.valor) }));
     }
+    const entPorNunota = Object.fromEntries(ents.map(e => [e.nunota, e]));
     for (const o of ocs) {
       const r = porId[o.rota_id]; if (!r || o.tipo !== "nao_entregue") continue;
-      lista.push({ quando: o.ocorrido_em, rota: r.id, forte: false, tit: "Tentativa sem entrega" + (o.motivo ? " · " + esc(o.motivo) : ""), txt: `${ref(r)}${o.observacao ? " · " + esc(o.observacao) : ""}` });
+      const eo = entPorNunota[o.nunota];
+      novo("tentativa", o.id, r, { quando: o.ocorrido_em, nunota: o.nunota, doc: eo ? docNome(eo) : "", cliente: eo ? eo.cliente || "" : "", forte: false, tit: "Tentativa sem entrega" + (o.motivo ? " · " + esc(o.motivo) : ""), txt: `${ref(r)}${o.observacao ? " · " + esc(o.observacao) : ""}`, detalhe: [o.motivo, o.observacao].filter(Boolean).join(" · ") });
     }
     const entsPorRota = agrupar(ents, e => e.rota_id);
     for (const r of rotas) {
+      if (r.concluida_em || !r.iniciada_em) continue;
       const p = paradaDaRota(r, entsPorRota[r.id] || []);
-      if (p) lista.push({ quando: new Date().toISOString(), rota: r.id, forte: true, tit: "Rota parada há " + minutos(p.ms), txt: `${ref(r)} · próxima entrega na mesma cidade (${esc(p.prox.cidade || "")})` });
+      if (p) novo("parada", r.id + ":" + p.desde.getTime(), r, { quando: p.desde.toISOString(), agora: true, nunota: p.prox.nunota, doc: docNome(p.prox), cliente: p.prox.cliente || "", tit: "Rota parada há " + minutos(p.ms), txt: `${ref(r)} · próxima entrega na mesma cidade (${esc(p.prox.cidade || "")})`, detalhe: `Sem entrega desde ${horaBR(p.desde)}; próxima em ${p.prox.cidade || ""}` });
     }
     return lista.sort((a, b) => new Date(b.quando || 0) - new Date(a.quando || 0));
   }
   function agrupar(lista, f) { const o = {}; for (const x of lista) { const k = f(x); (o[k] = o[k] || []).push(x); } return o; }
-  const htmlAlerta = a => `<a class="alerta${a.forte ? "" : " leve"}" href="#/rota/${encodeURIComponent(a.rota)}"><b>${a.tit}<span>${horaBR(a.quando)}</span></b><div>${a.txt}</div></a>`;
+  const linkAlerta = a => `#/rota/${encodeURIComponent(a.rota)}${a.nunota ? "/entrega/" + a.nunota : ""}`;
+  const htmlAlerta = a => `<a class="alerta${a.forte ? "" : " leve"}" href="${linkAlerta(a)}"><b>${a.tit}<span>${a.agora ? "desde " + horaBR(a.quando) : horaBR(a.quando)}</span></b><div>${a.txt}</div></a>`;
+
+  /* ---------- alertas novos: pop-up em qualquer tela ---------- */
+  const DIAS_VIGIA = 7;
+  let vigiaT = null, popupLista = [];
+  async function carregarAlertas(desde) {
+    const [rotas, ents, ocs] = await Promise.all([rotasDesde(desde), entregasDesde(desde), ocorrenciasDesde(new Date(desde + "T00:00:00-03:00").toISOString())]);
+    return montarAlertas(rotas, ents, ocs);
+  }
+  const deHoje = a => a.agora || (a.quando && isoSP(new Date(a.quando)) === hoje());
+  function marcarMenu(n) {
+    const b = $("#menu-alertas-n"); if (!b) return;
+    b.textContent = n; b.hidden = !n;
+  }
+  async function vigiar() {
+    clearTimeout(vigiaT);
+    if (!sessao) return;
+    try {
+      const alertas = await carregarAlertas(diasAtras(DIAS_VIGIA));
+      const chave = "painel_alertas_vistos";
+      let vistos = ls.get(chave, null);
+      const ids = alertas.map(a => a.id);
+      if (!Array.isArray(vistos)) vistos = ids; // 1ª vez neste computador: não abre os antigos
+      else {
+        const ja = new Set(vistos);
+        const novos = alertas.filter(a => !ja.has(a.id));
+        if (novos.length) mostrarPopup(novos);
+        vistos = [...new Set(vistos.concat(ids))];
+      }
+      ls.set(chave, vistos.slice(-3000));
+      marcarMenu(alertas.filter(deHoje).length);
+    } catch (e) { }
+    if (sessao) vigiaT = setTimeout(vigiar, ATUALIZAR_MS);
+  }
+  function mostrarPopup(novos) {
+    const box = $("#popup-alertas");
+    const ids = new Set(novos.map(a => a.id));
+    popupLista = novos.concat(box.hidden ? [] : popupLista.filter(a => !ids.has(a.id))).slice(0, 30);
+    const n = popupLista.length;
+    box.innerHTML = `<div class="popup-cab"><b>${n === 1 ? "Novo alerta" : n + " alertas novos"}</b><button type="button" class="popup-x" id="popup-fechar" aria-label="Fechar">×</button></div>
+      <div class="popup-lista alertas">${popupLista.map(htmlAlerta).join("")}</div>
+      <div class="popup-pe"><a href="#/alertas" class="btn2">Ver todos os alertas</a><button type="button" class="btn" id="popup-ok">Ok, visto</button></div>`;
+    box.hidden = false;
+    const fechar = () => { box.hidden = true; popupLista = []; document.title = TITULO; };
+    $("#popup-fechar").onclick = fechar; $("#popup-ok").onclick = fechar;
+    $$("a", box).forEach(a => a.addEventListener("click", fechar));
+    document.title = `(${n}) ${n === 1 ? "Novo alerta" : "Alertas novos"} · ${TITULO}`;
+    try { const ctx = new (window.AudioContext || window.webkitAudioContext)(); const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.25); } catch (e) { }
+  }
+  const TITULO = document.title;
+
+  /* ---------- tela: alertas ---------- */
+  let filtroAlertas = { periodo: "7", tipo: "", motorista: "" };
+  async function telaAlertas(el) {
+    el.innerHTML = carregando("Alertas");
+    const dias = { hoje: 0, "7": 7, "30": 30 }[filtroAlertas.periodo] ?? 0;
+    let lista = await carregarAlertas(diasAtras(Math.max(dias, 1)));
+    lista = filtroAlertas.periodo === "hoje" ? lista.filter(deHoje) : lista.filter(a => a.agora || !a.quando || isoSP(new Date(a.quando)) >= diasAtras(dias));
+    const mots = [...new Set(lista.map(a => a.motorista).filter(Boolean))].sort();
+    const porTipo = agrupar(lista, a => a.tipo);
+    if (filtroAlertas.tipo) lista = lista.filter(a => a.tipo === filtroAlertas.tipo);
+    if (filtroAlertas.motorista) lista = lista.filter(a => a.motorista === filtroAlertas.motorista);
+    marcarMenu(filtroAlertas.periodo === "hoje" && !filtroAlertas.tipo && !filtroAlertas.motorista ? lista.length : Number(($("#menu-alertas-n") || {}).textContent || 0));
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Alertas</div><h1>Alertas</h1><p class="sub">Tudo o que fugiu do normal nas rotas · atualiza sozinho a cada minuto</p></div></div>
+      <form class="cartao pad filtros" id="f-alertas">
+        <label>Período<select name="periodo">${opcoes([["hoje", "Hoje"], ["7", "Últimos 7 dias"], ["30", "Últimos 30 dias"]], filtroAlertas.periodo)}</select></label>
+        <label>Tipo<select name="tipo">${opcoes([["", "Todos"], ...Object.entries(TIPOS_ALERTA)], filtroAlertas.tipo)}</select></label>
+        <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], filtroAlertas.motorista)}</select></label>
+      </form>
+      <div class="kpis">${Object.entries(TIPOS_ALERTA).map(([k, t]) => kpi(t, `<span class="${(porTipo[k] || []).length ? "laranja" : ""}">${(porTipo[k] || []).length}</span>`)).join("")}</div>
+      <div class="cartao">${lista.length ? `<div class="rolagem"><table class="t" style="min-width:980px"><thead><tr><th>Quando</th><th>Alerta</th><th>OC</th><th>Motorista</th><th>Documento</th><th>Cliente</th><th>Detalhe</th></tr></thead><tbody>
+        ${lista.map(a => `<tr class="clicavel" data-ir="${esc(linkAlerta(a))}"><td>${a.agora ? "desde " + horaBR(a.quando) : diaHora(a.quando)}</td><td><span class="chip ${a.forte ? "c-laranja" : "c-cinza"}">${esc(TIPOS_ALERTA[a.tipo] || a.tipo)}</span></td><td><a class="oc" href="#/rota/${encodeURIComponent(a.rota)}">${a.oc}</a></td><td>${esc(a.motorista)}</td><td>${esc(a.doc || "—")}</td><td>${esc(a.cliente || "—")}</td><td>${esc(a.detalhe || "")}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="vazio">Nenhum alerta com esses filtros.</div>`}</div>
+      <div class="cartao pad pequeno muted" style="margin-top:16px;display:flex;flex-direction:column;gap:4px"><b style="color:#14181F">Quando um alerta é gerado</b>
+        <div>Devolução total ou parcial; nota aguardando ser refeita; nº da nota lido no canhoto diferente da nota; pagamento à vista não recebido; tentativa de entrega sem sucesso.</div>
+        <div>Rota parada: mais de ${MIN_PARADA} min sem entrega quando a próxima é na mesma cidade. Mudar a ordem das entregas não gera alerta; fica gravado na rota.</div>
+        <div>Alerta novo abre um aviso em qualquer tela do painel.</div></div>`;
+    $$("#f-alertas select").forEach(s => s.onchange = () => { filtroAlertas = Object.fromEntries(new FormData($("#f-alertas")).entries()); rotear(true); });
+    $$("tr[data-ir]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = tr.dataset.ir; });
+  }
+  /* ---------- painel lateral da entrega ---------- */
+  let gaveta = null; // { rota, nunota, lista, ocsPor }
+  function abrirGaveta(rotaId, nunota, lista, ocsPor) {
+    const i = lista.findIndex(e => String(e.nunota) === String(nunota)); if (i < 0) return;
+    gaveta = { rota: rotaId, nunota: lista[i].nunota, lista, ocsPor };
+    history.replaceState(null, "", "#/rota/" + encodeURIComponent(rotaId) + "/entrega/" + lista[i].nunota);
+    const e = lista[i];
+    const campo = (rot, val) => val == null || val === "" ? "" : `<div class="g-campo"><span>${rot}</span><div>${val}</div></div>`;
+    const itens = (e.itens || []).slice().sort((a, b) => a.sequencia - b.sequencia);
+    const ocs = (ocsPor[e.nunota] || []);
+    const fotos = [["canhotos", e.canhoto_arquivo, "Canhoto"], ["canhotos", e.foto_ocorrencia, "Foto da devolução"], ["canhotos", e.foto_adicional, "Foto extra"]].concat(ocs.filter(o => o.foto).map(o => ["canhotos", o.foto, "Foto da tentativa"])).filter(f => f[1]);
+    const pag = e.receber_no_ato ? (e.pagamento_recebido === true ? "Recebido" : e.pagamento_recebido === false ? `<b class="laranja">Não recebido</b>` : "Receber no ato") : "";
+    const leitura = { confere: "Nº da nota confere", nao_confere: `<b class="laranja">Nº da nota não confere</b>`, nao_lido: "Não foi possível ler" }[e.canhoto_leitura] || "";
+    const mapa = e.lat != null && e.lng != null ? `<a href="https://www.google.com/maps?q=${e.lat},${e.lng}" target="_blank" rel="noopener">Ver no mapa</a>` : "";
+    const tel = e.telefone ? `<a href="tel:${esc(soDigitos(e.telefone))}">${esc(e.telefone)}</a>` : "";
+    $("#gaveta-conteudo").innerHTML = `
+      <div class="g-cab"><div><div class="kicker">${docNome(e)}${e.tipo ? " · " + esc(e.tipo) : ""}</div><h2>${esc(e.cliente || "")}</h2><div style="margin-top:6px">${chipSit(e.situacao)}</div></div>
+        <button type="button" class="popup-x" id="gaveta-fechar" aria-label="Fechar">×</button></div>
+      <div class="g-corpo">
+        <section><h3>Entrega</h3><div class="g-grade">
+          ${campo("Sequência realizada", e.seq_realizada ?? "—")}${campo("Sequência sugerida", e.seq_sugerida ?? "—")}
+          ${campo("Encerrada em", e.encerrada_em ? diaHora(e.encerrada_em) : "Em aberto")}${campo("Local da baixa", mapa)}
+          ${campo("Motivo da devolução", e.motivo_devolucao ? esc(e.motivo_devolucao) : "")}${campo("Canhoto", leitura)}
+          ${campo("Substitui", e.substitui ? "documento " + e.substitui : "")}${campo("Substituída por", e.substituida_por ? "documento " + e.substituida_por : "")}
+        </div></section>
+        <section><h3>Cliente</h3><div class="g-grade">
+          ${campo("Endereço", esc([e.endereco, e.bairro].filter(Boolean).join(", ")))}${campo("Cidade", esc([e.cidade, e.uf].filter(Boolean).join(" - ")))}
+          ${campo("CEP", esc(e.cep || ""))}${campo("Telefone", tel)}${campo("Código no Sankhya", e.cod_cliente)}${campo("Adicional logística", e.adicional_logistica == null ? "" : e.adicional_logistica ? "Sim" : "Não")}
+        </div></section>
+        <section><h3>Valores</h3><div class="g-grade">
+          ${campo("Valor", reais(e.valor))}${campo("Peso", kgFmt(e.peso_kg))}${campo("Peso entregue", e.peso_entregue_kg != null ? kgFmt(e.peso_entregue_kg) : "")}
+          ${campo("Negociação", esc(e.tipo_negociacao || ""))}${campo("Pagamento", pag)}
+        </div></section>
+        ${ocs.length ? `<section><h3>Ocorrências</h3><ul class="itens">${ocs.map(o => `<li>${diaHora(o.ocorrido_em)} · ${esc({ devolucao_total: "Devolução total", devolucao_parcial: "Devolução parcial", nao_entregue: "Tentativa sem entrega" }[o.tipo] || o.tipo)}${o.motivo ? " · " + esc(o.motivo) : ""}${o.observacao ? " · " + esc(o.observacao) : ""}</li>`).join("")}</ul></section>` : ""}
+        ${fotos.length || e.danfe_arquivo ? `<section><h3>Arquivos</h3><div class="g-fotos">${fotos.map(f => `<button type="button" class="g-foto" data-b="${f[0]}" data-c="${esc(f[1])}"><img alt="" data-src-b="${f[0]}" data-src-c="${esc(f[1])}"><span>${f[2]}</span></button>`).join("")}</div>
+          ${e.danfe_arquivo ? `<button type="button" class="btn2" data-b="notas" data-c="${esc(e.danfe_arquivo)}" data-pdf="1" style="margin-top:8px">Abrir nota (PDF)</button>` : ""}</section>` : ""}
+        <section><h3>Itens</h3>${itens.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th><th class="num">Devolvido</th></tr></thead><tbody>${itens.map(t => `<tr><td>${esc(t.produto || "")}</td><td class="num">${nf(t.qtd, 0, 3)} ${esc(t.unidade || "")}</td><td class="num">${t.peso_kg != null ? kgFmt(t.peso_kg) : "—"}</td><td class="num">${t.qtd_devolvida ? `<b class="laranja">${nf(t.qtd_devolvida, 0, 3)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="pequeno muted">Sem itens.</div>`}</section>
+      </div>
+      <div class="g-pe"><button type="button" class="btn2" id="g-ant" ${i === 0 ? "disabled" : ""}>‹ Anterior</button><span class="pequeno muted">${i + 1} de ${lista.length}</span><button type="button" class="btn2" id="g-prox" ${i === lista.length - 1 ? "disabled" : ""}>Próxima ›</button></div>`;
+    $("#gaveta").hidden = false;
+    $$("#gaveta tr.sel-entrega").forEach(x => x.classList.remove("sel-entrega"));
+    $$(`tr[data-nunota]`).forEach(tr => tr.classList.toggle("sel-entrega", tr.dataset.nunota === String(e.nunota)));
+    $("#gaveta-fechar").onclick = fecharGaveta;
+    $("#g-ant").onclick = () => abrirGaveta(rotaId, lista[i - 1].nunota, lista, ocsPor);
+    $("#g-prox").onclick = () => abrirGaveta(rotaId, lista[i + 1].nunota, lista, ocsPor);
+    $$("#gaveta [data-b]").forEach(b => b.onclick = () => verArquivo(b.dataset.b, b.dataset.c, !!b.dataset.pdf));
+    $$("#gaveta img[data-src-c]").forEach(async img => { try { img.src = await linkArquivo(img.dataset.srcB, img.dataset.srcC); } catch (err) { img.remove(); } });
+  }
+  function fecharGaveta() {
+    $("#gaveta").hidden = true; gaveta = null;
+    $$("tr.sel-entrega").forEach(x => x.classList.remove("sel-entrega"));
+    if (/\/entrega\//.test(location.hash)) history.replaceState(null, "", location.hash.replace(/\/entrega\/.*$/, ""));
+  }
+
 
   /* ---------- pedaços de tela ---------- */
   const kpi = (rot, val, det, tracejado) => `<div class="kpi${tracejado ? " tracejado" : ""}"><div class="rot">${rot}</div><div class="val">${val}</div>${det ? `<div class="det">${det}</div>` : ""}</div>`;
@@ -263,9 +404,9 @@
         <div class="cartao largo"><div class="cartao-cab"><h2>Motoristas em rota</h2><span class="pequeno muted">Clique na rota para ver as entregas</span></div>
           ${doDia.length ? `<div class="rolagem"><table class="t" style="min-width:720px"><thead><tr><th>OC</th><th>Motorista</th><th>Região</th><th style="width:22%">Progresso</th><th class="num">Peso</th><th>Última baixa</th><th>Status</th></tr></thead><tbody>${linhasRota}</tbody></table></div>` : `<div class="vazio">Nenhuma rota para hoje ainda. As rotas aparecem depois que o sincronizador envia as ordens de carga.</div>`}
         </div>
-        <div class="cartao estreito"><div class="cartao-cab"><h2>Alertas</h2><span class="pequeno muted">${alertas.length} hoje</span></div>
+        <div class="cartao estreito"><div class="cartao-cab"><h2>Alertas</h2><a class="pequeno" href="#/alertas">${alertas.length} hoje · ver tela de alertas</a></div>
           <div class="alertas">${alertas.length ? alertas.slice(0, 12).map(htmlAlerta).join("") : `<div class="pequeno muted">Nenhum alerta. Tudo normal por enquanto.</div>`}
-          <div class="pequeno muted">Rota parada: mais de ${MIN_PARADA} min sem entrega quando a próxima é na mesma cidade. Mudar a ordem não gera alerta; fica gravado na rota.</div></div>
+          ${alertas.length > 12 ? `<a class="pequeno" href="#/alertas">Ver todos os ${alertas.length} alertas</a>` : ""}</div>
         </div>
       </div>
       <div class="linha">
@@ -468,13 +609,14 @@
     const p = paradaDaRota(r, ents);
     const km = r.km_saida != null && r.km_chegada != null ? Number(r.km_chegada) - Number(r.km_saida) : null;
     const arq = (bucket, cam, rot, pdf) => cam ? `<button type="button" class="lnk" data-b="${bucket}" data-c="${esc(cam)}"${pdf ? ' data-pdf="1"' : ""}>${rot}</button>` : "";
+    const lista = enc.concat(abertas);
     const linha = e => {
-      const itens = (e.itens || []).sort((a, b) => a.sequencia - b.sequencia).map(i => `<li>${esc(i.produto || "")} · ${nf(i.qtd, 0, 3)} ${esc(i.unidade || "")}${i.qtd_devolvida ? ` · <b class="laranja">devolvido ${nf(i.qtd_devolvida, 0, 3)}</b>` : ""}</li>`).join("");
+      const nItens = (e.itens || []).length;
       const oco = (ocsPor[e.nunota] || []).filter(o => o.tipo === "nao_entregue").map(o => `<div class="pequeno muted">Tentativa ${horaBR(o.ocorrido_em)}: ${esc(o.motivo || "")}${o.observacao ? " · " + esc(o.observacao) : ""} ${arq("canhotos", o.foto, "foto")}</div>`).join("");
       const leitura = e.canhoto_leitura === "nao_confere" ? ` <span class="chip c-laranja">NF não confere</span>` : e.canhoto_leitura === "confere" ? ` <span class="pequeno muted">NF confere</span>` : "";
-      return `<tr><td>${e.seq_realizada != null ? `<b>${e.seq_realizada}</b>` : "—"}</td><td>${e.seq_sugerida ?? "—"}${foraSet.has(e.nunota) ? ' <span class="pequeno muted">(trocou)</span>' : ""}</td>
+      return `<tr class="clicavel" data-nunota="${e.nunota}"><td>${e.seq_realizada != null ? `<b>${e.seq_realizada}</b>` : "—"}</td><td>${e.seq_sugerida ?? "—"}${foraSet.has(e.nunota) ? ' <span class="pequeno muted">(trocou)</span>' : ""}</td>
         <td>${docNome(e)}${e.tipo ? `<div class="pequeno muted">${esc(e.tipo)}</div>` : ""}${e.substitui ? `<div class="pequeno muted">substitui ${e.substitui}</div>` : ""}</td>
-        <td><b>${esc(e.cliente || "")}</b><div class="pequeno muted">${esc([e.endereco, e.bairro].filter(Boolean).join(", "))}</div>${itens ? `<details><summary class="pequeno">Itens</summary><ul class="itens">${itens}</ul></details>` : ""}${oco}</td>
+        <td><b>${esc(e.cliente || "")}</b><div class="pequeno muted">${esc([e.endereco, e.bairro].filter(Boolean).join(", "))}</div>${nItens ? `<div class="pequeno muted">${nItens} ${nItens === 1 ? "item" : "itens"}</div>` : ""}${oco}</td>
         <td>${esc(e.cidade || "")}</td><td class="num">${kgFmt(e.peso_kg)}</td><td class="num">${reais(e.valor)}${e.receber_no_ato ? `<div class="pequeno ${e.pagamento_recebido === false ? "laranja" : "muted"}">${e.pagamento_recebido === true ? "recebido" : e.pagamento_recebido === false ? "não recebido" : "receber no ato"}</div>` : ""}</td>
         <td>${chipSit(e.situacao)}${e.motivo_devolucao ? `<div class="pequeno muted">${esc(e.motivo_devolucao)}</div>` : ""}${leitura}</td>
         <td>${e.encerrada_em ? horaBR(e.encerrada_em) : "—"}</td>
@@ -493,12 +635,16 @@
         ${kpi("KM", km != null ? nf(km) + " km" : "—", `saída ${r.km_saida ?? "—"} ${arq("canhotos", r.foto_km_saida, "foto")} · chegada ${r.km_chegada ?? "—"} ${arq("canhotos", r.foto_km_chegada, "foto")}`)}
         ${kpi("Valor da rota", reais(calc ? calc.total : null), r.concluida_em ? (calc && Number(r.peso_entregue_kg) ? reais(calc.total / r.peso_entregue_kg) + " por kg entregue" : "") : "prévia: a rota ainda não terminou", !r.concluida_em)}
       </div>
-      ${extratoHTML(calc, !!r.concluida_em, r)}
-      <div class="cartao"><div class="cartao-cab"><h2>Entregas da rota</h2><span class="pequeno muted">Na ordem realizada; as abertas vêm depois, na sequência sugerida</span></div>
-        ${ents.length ? `<div class="rolagem"><table class="t" style="min-width:1100px"><thead><tr><th>Realizada</th><th>Sugerida</th><th>Documento</th><th>Cliente</th><th>Cidade</th><th class="num">Peso</th><th class="num">Valor</th><th>Encerramento</th><th>Horário</th><th>Arquivos</th></tr></thead><tbody>${enc.concat(abertas).map(linha).join("")}</tbody></table></div>` : `<div class="vazio">Rota sem documentos.</div>`}
-      </div>`;
+      <div class="cartao" style="margin-bottom:16px"><div class="cartao-cab"><h2>Entregas da rota</h2><span class="pequeno muted">Clique na entrega para ver os detalhes · ordem realizada, depois as abertas na sequência sugerida</span></div>
+        ${ents.length ? `<div class="rolagem"><table class="t" style="min-width:1100px"><thead><tr><th>Realizada</th><th>Sugerida</th><th>Documento</th><th>Cliente</th><th>Cidade</th><th class="num">Peso</th><th class="num">Valor</th><th>Encerramento</th><th>Horário</th><th>Arquivos</th></tr></thead><tbody>${lista.map(linha).join("")}</tbody></table></div>` : `<div class="vazio">Rota sem documentos.</div>`}
+      </div>
+      ${extratoHTML(calc, !!r.concluida_em, r)}`;
     $$("button[data-b]", el).forEach(b => b.onclick = () => verArquivo(b.dataset.b, b.dataset.c, !!b.dataset.pdf));
     ligarExtrato(el, id);
+    $$("tr[data-nunota]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a, button, input")) return; abrirGaveta(id, tr.dataset.nunota, lista, ocsPor); });
+    const mEnt = location.hash.match(/\/entrega\/(\d+)/);
+    const reabrir = mEnt ? mEnt[1] : gaveta && gaveta.rota === id ? gaveta.nunota : null;
+    if (reabrir) abrirGaveta(id, reabrir, lista, ocsPor); else if (gaveta) fecharGaveta();
     if (location.hash.endsWith("/fechamento")) { const f = $("#fechamento", el); if (f) setTimeout(() => f.scrollIntoView(), 50); }
   }
 
@@ -759,14 +905,15 @@
     if (!sessao) { mostrarLogin(); return; }
     const h = location.hash.replace(/^#\/?/, "") || "painel";
     const [pag, arg] = h.split("/").map(decodeURIComponent);
-    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos" }[pag] || "painel";
+    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos", alertas: "alertas" }[pag] || "painel";
     $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
+    if (pag !== "rota" && gaveta) fecharGaveta();
     const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
-    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos }[pag] || telaPainel;
+    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas }[pag] || telaPainel;
     try { await tela(el, arg); }
     catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
     if (manterRolagem === true) window.scrollTo(0, y); else window.scrollTo(0, 0);
-    if (vez === rodando && (pag === "painel" || pag === "" || pag === "rota")) agendar();
+    if (vez === rodando && (pag === "painel" || pag === "" || pag === "rota" || pag === "alertas")) agendar();
   }
   function mostrarLogin() { $("#app").hidden = true; $("#login").hidden = false; }
   function mostrarApp() { $("#login").hidden = true; $("#app").hidden = false; $("#quem").textContent = (sessao && sessao.email) || ""; }
@@ -774,7 +921,7 @@
   $("#form-login").onsubmit = async ev => {
     ev.preventDefault();
     const f = new FormData(ev.target); const btn = ev.submitter || $("button[type=submit]", ev.target); btn.disabled = true; $("#login-erro").hidden = true;
-    try { await entrar(f.get("email"), f.get("senha")); mostrarApp(); rotear(); }
+    try { await entrar(f.get("email"), f.get("senha")); mostrarApp(); rotear(); vigiar(); }
     catch (e) { $("#login-erro").textContent = e.message; $("#login-erro").hidden = false; }
     finally { btn.disabled = false; }
   };
@@ -782,5 +929,7 @@
   $("#foto-fechar").onclick = () => { $("#foto").hidden = true; $("#foto-img").src = ""; };
   $("#foto").onclick = ev => { if (ev.target.id === "foto") $("#foto-fechar").click(); };
   window.addEventListener("hashchange", () => rotear());
-  if (sessao) { mostrarApp(); rotear(); } else mostrarLogin();
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape") { if (!$("#foto").hidden) $("#foto-fechar").click(); else if (gaveta) fecharGaveta(); } });
+  $("#gaveta-fundo").onclick = () => fecharGaveta();
+  if (sessao) { mostrarApp(); rotear(); vigiar(); } else mostrarLogin();
 })();

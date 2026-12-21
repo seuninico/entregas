@@ -27,6 +27,7 @@
   <nav class="menu" aria-label="Menu principal">
     <div class="marca"><strong>Seu Ninico</strong><span>Logística própria MG</span></div>
     <a href="#/painel" data-menu="painel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Painel</a>
+    <a href="#/alertas" data-menu="alertas"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>Alertas<span id="menu-alertas-n" class="menu-n" hidden></span></a>
     <a href="#/rotas" data-menu="rotas"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h8"/></svg>Rotas</a>
     <a href="#/motoristas" data-menu="motoristas"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>Motoristas</a>
     <a href="#/fechamentos" data-menu="fechamentos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Fechamentos</a>
@@ -39,6 +40,8 @@
 </div>
 
 <div id="aviso" class="aviso" role="status" hidden></div>
+<div id="popup-alertas" class="popup-alertas" role="alertdialog" aria-live="assertive" hidden></div>
+<div id="gaveta" class="gaveta" hidden><div class="gaveta-fundo" id="gaveta-fundo"></div><aside class="gaveta-caixa" role="dialog" aria-label="Detalhes da entrega"><div id="gaveta-conteudo"></div></aside></div>
 <div id="foto" class="foto-modal" hidden>
   <div class="foto-caixa"><button type="button" class="btn2 fechar" id="foto-fechar">Fechar</button><img id="foto-img" alt=""><a id="foto-abrir" target="_blank" rel="noopener">Abrir em nova aba</a></div>
 </div>
