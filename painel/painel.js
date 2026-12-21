@@ -8,7 +8,7 @@
   const MIN_PARADA = 40;            // rota parada: minutos sem encerrar entrega na mesma cidade
   const CIDADE_SAIDA = "CONTAGEM";  // toda rota sai da Seu Ninico, em Contagem
   const ATUALIZAR_MS = 60000;
-  const VERSAO = "202612211841";
+  const VERSAO = "202612211847";
   // avisa quando há versão nova do painel publicada (o navegador guarda os arquivos por até 10 min)
   async function checarVersao() {
     try {
@@ -167,6 +167,7 @@
   };
   const chipSit = s => { const x = SIT[s] || [s || "—", "c-cinza"]; return `<span class="chip ${x[1]}">${esc(x[0])}</span>`; };
   const ehDevolucao = s => s === "devolvida_total" || s === "devolvida_parcial";
+  const nomeItem = i => (i.codprod != null && i.codprod !== "" ? i.codprod + " - " : "") + (i.produto || "");
   const docNome = e => e.numnota ? "NF " + e.numnota : "Pedido " + e.nunota;
 
   // rota parada: >40 min sem encerrar entrega, só quando a próxima é na mesma cidade
@@ -352,7 +353,7 @@
         ${ocs.length ? `<section><h3>Ocorrências</h3><ul class="itens">${ocs.map(o => `<li>${diaHora(o.ocorrido_em)} · ${esc({ devolucao_total: "Devolução total", devolucao_parcial: "Devolução parcial", nao_entregue: "Tentativa sem entrega" }[o.tipo] || o.tipo)}${o.motivo ? " · " + esc(o.motivo) : ""}${o.observacao ? " · " + esc(o.observacao) : ""}</li>`).join("")}</ul></section>` : ""}
         ${fotos.length || e.danfe_arquivo ? `<section><h3>Arquivos</h3><div class="g-fotos">${fotos.map(f => `<button type="button" class="g-foto" data-b="${f[0]}" data-c="${esc(f[1])}"><img alt="" data-src-b="${f[0]}" data-src-c="${esc(f[1])}"><span>${f[2]}</span></button>`).join("")}</div>
           ${e.danfe_arquivo ? `<button type="button" class="btn2" data-b="notas" data-c="${esc(e.danfe_arquivo)}" data-pdf="1" style="margin-top:8px">Abrir nota (PDF)</button>` : ""}</section>` : ""}
-        <section><h3>Itens</h3>${itens.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th><th class="num">Devolvido</th></tr></thead><tbody>${itens.map(t => `<tr><td>${esc(t.produto || "")}</td><td class="num">${nf(t.qtd, 0, 3)} ${esc(t.unidade || "")}</td><td class="num">${t.peso_kg != null ? kgFmt(t.peso_kg) : "—"}</td><td class="num">${t.qtd_devolvida ? `<b class="laranja">${nf(t.qtd_devolvida, 0, 3)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="pequeno muted">Sem itens.</div>`}</section>
+        <section><h3>Itens</h3>${itens.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th><th class="num">Devolvido</th></tr></thead><tbody>${itens.map(t => `<tr><td>${esc(nomeItem(t))}</td><td class="num">${nf(t.qtd, 0, 3)} ${esc(t.unidade || "")}</td><td class="num">${t.peso_kg != null ? kgFmt(t.peso_kg) : "—"}</td><td class="num">${t.qtd_devolvida ? `<b class="laranja">${nf(t.qtd_devolvida, 0, 3)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="pequeno muted">Sem itens.</div>`}</section>
       </div>
       <div class="g-pe"><button type="button" class="btn2" id="g-ant" ${i === 0 ? "disabled" : ""}>‹ Anterior</button><span class="pequeno muted">${i + 1} de ${lista.length}</span><button type="button" class="btn2" id="g-prox" ${i === lista.length - 1 ? "disabled" : ""}>Próxima ›</button></div>`;
     $("#gaveta").hidden = false;
@@ -1061,7 +1062,7 @@
       const e = i.entregas || {}, r = e.rotas || {};
       const peso = Number(i.qtd) > 0 ? Number(i.peso_kg || 0) * Number(i.qtd_devolvida) / Number(i.qtd) : 0;
       return { data: isoSP(new Date(e.encerrada_em)), quando: e.encerrada_em, rota: r.id || e.rota_id, oc: r.ordemcarga, motorista: r.motorista || "", nunota: i.nunota, doc: docNome(e), numnota: e.numnota, cliente: e.cliente || "", cidade: e.cidade || "",
-        tipo: SIT_DEV[e.situacao] || e.situacao, motivo: e.motivo_devolucao || "", codprod: i.codprod, produto: i.produto || "", qtd: Number(i.qtd_devolvida), unidade: i.unidade || "", peso };
+        tipo: SIT_DEV[e.situacao] || e.situacao, motivo: e.motivo_devolucao || "", codprod: i.codprod, produto: nomeItem(i), qtd: Number(i.qtd_devolvida), unidade: i.unidade || "", peso };
     });
   }
   async function telaDevolucoes(el) {

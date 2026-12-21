@@ -563,7 +563,7 @@
         ${e.observacao ? `<div class="obs">${esc(e.observacao)}</div>` : ""}
         ${e.danfe_arquivo ? `<button class="btn sec b-pdf" data-nunota="${e.nunota}">Ver nota (PDF)</button>` : ""}
         ${e.motivo_devolucao ? `<p><b>Motivo:</b> ${esc(e.motivo_devolucao)}</p>` : ""}
-        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
+        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc((i.codprod != null ? i.codprod + " - " : "") + (i.produto || ""))}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
         ${!encerrada(e) && e.situacao !== "aguardando_nota" && !bloqueada ? `<div class="dupla">
             <a class="btn verde" href="#entregue/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Entregue</a>
             <a class="btn lar" href="#devolucao/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Devolução</a></div>` : ""}
@@ -701,7 +701,7 @@
       <label class="opcao"><input type="radio" name="tipo" value="total" id="t-total"><span><b>Devolução total</b><br><span class="sub">Toda a mercadoria volta</span></span></label>
       <label class="opcao"><input type="radio" name="tipo" value="parcial" id="t-parcial"><span><b>Devolução parcial</b><br><span class="sub">Cliente ficou com parte</span></span></label>
       <div id="itens-dev" hidden><h2>Quanto voltou de cada item?</h2><div class="cartao">
-        ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc(i.produto)}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
+        ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc((i.codprod != null ? i.codprod + " - " : "") + (i.produto || ""))}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
         <input type="number" inputmode="decimal" min="0" max="${esc(i.qtd)}" step="any" id="q-${i.sequencia}" data-seq="${i.sequencia}" data-max="${esc(i.qtd)}" placeholder="0"></div>`).join("")}
       </div></div>
       ${!e.substitui && e.tipo === "nota" ? `<div id="bloco-refazer" hidden><label class="opcao"><input type="checkbox" id="refazer"><span><b>Logística vai refazer a nota</b><br><span class="sub">A nota é cancelada e sai outra sem os itens recusados. O cliente assina o canhoto da nota nova.</span></span></label></div>` : ""}
