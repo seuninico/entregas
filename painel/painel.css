@@ -130,7 +130,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #1F4FB8;outline-offset
 .gaveta{position:fixed;inset:0;z-index:25}
 .gaveta[hidden]{display:none}
 .gaveta-fundo{position:absolute;inset:0;background:rgba(10,12,16,.35)}
-.gaveta-caixa{position:absolute;top:0;right:0;bottom:0;width:min(520px,100vw);background:#fff;box-shadow:-12px 0 40px rgba(10,12,16,.2);display:flex;flex-direction:column;animation:lado .2s ease-out}
+.gaveta-caixa{position:absolute;top:0;right:0;bottom:0;width:min(520px,100vw);background:#fff;box-shadow:-12px 0 40px rgba(10,12,16,.2);display:flex;flex-direction:column}
+.gaveta-caixa.abrindo{animation:lado .2s ease-out}
 @keyframes lado{from{transform:translateX(30px);opacity:0}to{transform:none;opacity:1}}
 #gaveta-conteudo{display:flex;flex-direction:column;height:100%}
 .g-cab{display:flex;justify-content:space-between;gap:12px;padding:20px 20px 14px;border-bottom:1px solid #E6E8EC}

@@ -100,7 +100,15 @@
   }
 
   // link temporário para ver foto ou PDF guardado
+  const linksCache = {};
   async function linkArquivo(bucket, caminho) {
+    const k = bucket + "/" + caminho, c = linksCache[k];
+    if (c && c.ate > Date.now()) return c.url;
+    const url = await linkArquivoNovo(bucket, caminho);
+    linksCache[k] = { url, ate: Date.now() + 50 * 60000 };
+    return url;
+  }
+  async function linkArquivoNovo(bucket, caminho) {
     const j = await chamar(`/storage/v1/object/sign/${bucket}/${caminho.split("/").map(encodeURIComponent).join("/")}`, { metodo: "POST", corpo: { expiresIn: 3600 } });
     const u = j.signedURL || j.signedUrl;
     return C.SUPABASE_URL + "/storage/v1" + (u.startsWith("/") ? u : "/" + u);
@@ -215,12 +223,12 @@
       if (!Array.isArray(vistos)) vistos = ids; // 1ª vez neste computador: não abre os antigos
       else {
         const ja = new Set(vistos);
-        const novos = alertas.filter(a => !ja.has(a.id));
+        const novos = alertas.filter(a => !ja.has(a.id) && a.tipo !== "parada");
         if (novos.length) mostrarPopup(novos);
         vistos = [...new Set(vistos.concat(ids))];
       }
       ls.set(chave, vistos.slice(-3000));
-      marcarMenu(alertas.filter(deHoje).length);
+      marcarMenu(alertas.filter(a => deHoje(a) && a.tipo !== "parada").length);
     } catch (e) { }
     if (sessao) vigiaT = setTimeout(vigiar, ATUALIZAR_MS);
   }
@@ -244,7 +252,7 @@
   /* ---------- tela: alertas ---------- */
   let filtroAlertas = { periodo: "7", tipo: "", motorista: "" };
   async function telaAlertas(el) {
-    el.innerHTML = carregando("Alertas");
+    if (!silencioso) el.innerHTML = carregando("Alertas");
     const dias = { hoje: 0, "7": 7, "30": 30 }[filtroAlertas.periodo] ?? 0;
     let lista = await carregarAlertas(diasAtras(Math.max(dias, 1)));
     lista = filtroAlertas.periodo === "hoje" ? lista.filter(deHoje) : lista.filter(a => a.agora || !a.quando || isoSP(new Date(a.quando)) >= diasAtras(dias));
@@ -252,7 +260,6 @@
     const porTipo = agrupar(lista, a => a.tipo);
     if (filtroAlertas.tipo) lista = lista.filter(a => a.tipo === filtroAlertas.tipo);
     if (filtroAlertas.motorista) lista = lista.filter(a => a.motorista === filtroAlertas.motorista);
-    marcarMenu(filtroAlertas.periodo === "hoje" && !filtroAlertas.tipo && !filtroAlertas.motorista ? lista.length : Number(($("#menu-alertas-n") || {}).textContent || 0));
     el.innerHTML = `
       <div class="topo"><div><div class="kicker">Alertas</div><h1>Alertas</h1><p class="sub">Tudo o que fugiu do normal nas rotas · atualiza sozinho a cada minuto</p></div></div>
       <form class="cartao pad filtros" id="f-alertas">
@@ -275,6 +282,9 @@
   let gaveta = null; // { rota, nunota, lista, ocsPor }
   function abrirGaveta(rotaId, nunota, lista, ocsPor) {
     const i = lista.findIndex(e => String(e.nunota) === String(nunota)); if (i < 0) return;
+    const mesma = gaveta && !$("#gaveta").hidden && String(gaveta.nunota) === String(lista[i].nunota);
+    const rolagemG = mesma && $(".g-corpo") ? $(".g-corpo").scrollTop : 0;
+    $(".gaveta-caixa").classList.toggle("abrindo", $("#gaveta").hidden);
     gaveta = { rota: rotaId, nunota: lista[i].nunota, lista, ocsPor };
     history.replaceState(null, "", "#/rota/" + encodeURIComponent(rotaId) + "/entrega/" + lista[i].nunota);
     const e = lista[i];
@@ -311,6 +321,7 @@
       </div>
       <div class="g-pe"><button type="button" class="btn2" id="g-ant" ${i === 0 ? "disabled" : ""}>‹ Anterior</button><span class="pequeno muted">${i + 1} de ${lista.length}</span><button type="button" class="btn2" id="g-prox" ${i === lista.length - 1 ? "disabled" : ""}>Próxima ›</button></div>`;
     $("#gaveta").hidden = false;
+    if (rolagemG) $(".g-corpo").scrollTop = rolagemG;
     $$("#gaveta tr.sel-entrega").forEach(x => x.classList.remove("sel-entrega"));
     $$(`tr[data-nunota]`).forEach(tr => tr.classList.toggle("sel-entrega", tr.dataset.nunota === String(e.nunota)));
     $("#gaveta-fechar").onclick = fecharGaveta;
@@ -351,7 +362,7 @@
   /* ---------- tela: painel ---------- */
   let grupoDesemp = "motorista";
   async function telaPainel(el) {
-    el.innerHTML = carregando("Painel");
+    if (!silencioso) el.innerHTML = carregando("Painel");
     const d30 = diasAtras(30), hj = hoje();
     const [rotas, ents, ocs] = await Promise.all([rotasDesde(d30), entregasDesde(d30), ocorrenciasDesde(new Date(Date.now() - 30 * 864e5).toISOString())]);
     cache.painel = { rotas, ents, ocs };
@@ -440,7 +451,7 @@
   /* ---------- tela: rotas ---------- */
   let filtroRotas = { busca: "", motorista: "", status: "", regiao: "", periodo: "7" };
   async function telaRotas(el) {
-    el.innerHTML = carregando("Rotas");
+    if (!silencioso) el.innerHTML = carregando("Rotas");
     const dias = Number(filtroRotas.periodo);
     const desde = dias === 0 ? hoje() : diasAtras(dias);
     let [rotas, ents] = await Promise.all([rotasDesde(desde), entregasDesde(desde)]);
@@ -588,7 +599,7 @@
 
   /* ---------- tela: detalhe da rota ---------- */
   async function telaRota(el, id) {
-    el.innerHTML = carregando("Rota");
+    if (!silencioso) el.innerHTML = carregando("Rota");
     const eid = encodeURIComponent(id);
     const [rs, ents, ocs] = await Promise.all([
       chamar(`/rest/v1/rotas_resumo?select=*&id=eq.${eid}`),
@@ -650,7 +661,7 @@
 
   /* ---------- tela: motoristas ---------- */
   async function telaMotoristas(el) {
-    el.innerHTML = carregando("Motoristas");
+    if (!silencioso) el.innerHTML = carregando("Motoristas");
     const [ms, rotas] = await Promise.all([motoristas(), todos("/rest/v1/rotas?select=cod_motorista,data_inicio,iniciada_em,concluida_em&order=data_inicio.desc")]);
     const ult = {}, emRota = new Set();
     for (const r of rotas) { if (r.iniciada_em && !ult[r.cod_motorista]) ult[r.cod_motorista] = r.data_inicio; if (r.iniciada_em && !r.concluida_em) emRota.add(r.cod_motorista); }
@@ -776,7 +787,7 @@
     return [diasAtras(30), h];
   }
   async function telaFechamentos(el) {
-    el.innerHTML = carregando("Fechamentos");
+    if (!silencioso) el.innerHTML = carregando("Fechamentos");
     const [de, ate] = intervalo(filtroFech.periodo);
     const [rotas, ents] = await Promise.all([rotasDesde(de, ate), entregasDesde(de, ate)]);
     let conc = rotas.filter(r => r.concluida_em);
@@ -847,7 +858,7 @@
     ["loja", "Adicional logística por loja", "R$", "Por entrega feita em cliente com AD_TICKERAD = S. Vale para todos os veículos."]
   ];
   async function telaPrecos(el) {
-    el.innerHTML = carregando("Tabela de preços");
+    if (!silencioso) el.innerHTML = carregando("Tabela de preços");
     const tabs = await chamar("/rest/v1/precos_rota?select=*&order=vigente_desde.desc");
     const h = hoje();
     const atual = tabs.find(t => t.vigente_desde <= h) || tabs[tabs.length - 1] || {};
@@ -891,7 +902,7 @@
   }
 
   /* ---------- navegação ---------- */
-  let timer = null, rodando = 0;
+  let timer = null, rodando = 0, silencioso = false;
   function agendar() {
     timer = setTimeout(() => {
       const f = $("#f-ajuste");
@@ -909,6 +920,7 @@
     $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
     if (pag !== "rota" && gaveta) fecharGaveta();
     const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
+    silencioso = manterRolagem === true && !!el.firstElementChild; // atualização: troca o conteúdo sem mostrar "Carregando"
     const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas }[pag] || telaPainel;
     try { await tela(el, arg); }
     catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
