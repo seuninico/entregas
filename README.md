@@ -19,3 +19,6 @@ Endereço: https://seuninico.github.io/entregas/painel/ — telas Painel, Rotas,
 ### Fechamentos: cálculo do valor da rota
 
 O valor é calculado no banco (`calculo_rota`) quando o motorista conclui a rota e fica gravado em `rotas.calculo` / `rotas.valor_pago`, com a tabela `precos_rota` vigente na data da rota (nova linha com nova data = novos preços, sem mudar rotas já calculadas). Ajustes do gestor (valor combinado, acréscimo, desconto, pedágio, KM, bônus, diária/recarga) ficam em `rota_ajustes`, com autor, data e motivo, e recalculam a rota na hora.
+
+### Usuários e perfis
+Usuários do painel são criados na tela Usuários (só administrador), com nome, sobrenome, CPF, senha e perfil: administrador, logística, financeiro ou comercial. O login é CPF + senha. Rotas excluídas pelo administrador ficam em `rotas_excluidas` e o banco ignora quando o sincronizador tenta enviá-las de novo.

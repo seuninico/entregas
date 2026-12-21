@@ -71,7 +71,7 @@
   const rpc = (nome, args) => chamar("/rest/v1/rpc/" + nome, { metodo: "POST", corpo: args || {} });
 
   function guardarSessao(s) {
-    sessao = { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || (Math.floor(Date.now() / 1000) + (s.expires_in || 3600)), email: (s.user && s.user.email) || (sessao && sessao.email) };
+    sessao = { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || (Math.floor(Date.now() / 1000) + (s.expires_in || 3600)), email: (s.user && s.user.email) || (sessao && sessao.email), perfil: sessao && sessao.perfil, nome: sessao && sessao.nome, uid: sessao && sessao.uid };
     ls.set("painel_sessao", sessao);
   }
   let renovando = null;
@@ -87,11 +87,13 @@
   }
   async function entrar(email, senha) {
     let s;
-    try { s = await chamar("/auth/v1/token?grant_type=password", { metodo: "POST", corpo: { email: email.trim().toLowerCase(), password: senha }, semAuth: true }); }
-    catch (e) { throw new Error(e.status === 400 ? "E-mail ou senha incorretos." : e.message); }
+    const login = email.includes("@") ? email.trim().toLowerCase() : soDigitos(email) + "@painel.seuninico.app";
+    try { s = await chamar("/auth/v1/token?grant_type=password", { metodo: "POST", corpo: { email: login, password: senha }, semAuth: true }); }
+    catch (e) { throw new Error(e.status === 400 ? "CPF ou senha incorretos." : e.message); }
     guardarSessao(s);
     const ok = await rpc("sou_gestor");
-    if (ok !== true) { sair(); throw new Error("Este login não tem acesso ao painel. Peça para cadastrarem você como gestor."); }
+    if (ok !== true) { sair(); throw new Error("Este login não tem acesso ao painel (ou está inativo). Fale com um administrador."); }
+    await carregarPerfil();
   }
   function sair() {
     const s = sessao; sessao = null; ls.del("painel_sessao"); cache = {}; clearTimeout(vigiaT); $("#popup-alertas").hidden = true;
@@ -523,7 +525,7 @@
     if (!c || c.classe !== "FIOR") return "";
     const auto = c.bonus_auto ? "sim" : "não";
     const porque = !c.bonus_auto && c.devolucoes_venda ? `, ${c.devolucoes_venda} ${c.devolucoes_venda === 1 ? "nota de venda não entregue por inteiro" : "notas de venda não entregues por inteiro"}` : "";
-    return `<div class="bonus-chave" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #D5D9E0;border-radius:8px;background:#fff">
+    return `<div class="bonus-chave" data-perm="fechamento" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;border:1px solid #D5D9E0;border-radius:8px;background:#fff">
       <label style="display:flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer;margin:0"><input type="checkbox" data-bonus="${esc(r.id)}" ${c.bonus ? "checked" : ""} style="width:18px;height:18px"> <b>Bônus de conclusão de rota</b></label>
       <span class="pequeno muted">Pelo cálculo: ${auto}${porque}${c.bonus_fonte === "manual" ? ` · <b class="laranja">alterado manualmente</b>` : ""}</span>
       <input data-bonus-motivo="${esc(r.id)}" placeholder="Motivo da alteração (opcional)" style="text-align:left;flex:1;min-width:200px;height:36px">
@@ -543,7 +545,7 @@
     const ajs = (c.ajustes || []).map(a => {
       const t = TIPOS_AJ.find(x => x[0] === a.tipo) || [];
       const val = a.valor == null || !t[2] ? "" : t[2] === "R$" ? reais(a.valor) : nf(a.valor) + " km";
-      return `<li><b>${esc(nomeAj(a.tipo))}</b>${val ? " · " + val : ""} · ${esc(a.motivo)} <span class="pequeno muted">(${esc(a.autor || "gestor")}, ${diaHora(a.em)})</span> <button type="button" class="lnk" data-remover="${a.id}">remover</button></li>`;
+      return `<li><b>${esc(nomeAj(a.tipo))}</b>${val ? " · " + val : ""} · ${esc(a.motivo)} <span class="pequeno muted">(${esc(a.autor || "gestor")}, ${diaHora(a.em)})</span> <button type="button" class="lnk" data-remover="${a.id}" data-perm="fechamento" data-ocultar>remover</button></li>`;
     }).join("");
     const pend = (c.pendencias || []).map(x => `<li>${esc(x)}</li>`).join("");
     let bonus = "";
@@ -564,8 +566,8 @@
           <tr><td><b>Total a pagar</b></td><td></td><td class="num"><b style="font-size:16px">${reais(c.total)}</b></td></tr></tbody></table>
         ${pend ? `<div><div class="pequeno muted">Atenção</div><ul class="itens laranja">${pend}</ul></div>` : ""}
         ${ajs ? `<div><div class="pequeno muted">Ajustes manuais</div><ul class="itens">${ajs}</ul></div>` : ""}
-        <div class="filtros" style="align-items:flex-end"><label>Pedágio / descarga (R$)<input data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:140px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></label><span class="pequeno muted" style="padding-bottom:10px">Salva ao sair do campo e entra no valor da rota.</span></div>
-        <form id="f-ajuste" class="filtros" style="align-items:flex-end">
+        <div class="filtros" data-perm="fechamento" style="align-items:flex-end"><label>Pedágio / descarga (R$)<input data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:140px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></label><span class="pequeno muted" style="padding-bottom:10px">Salva ao sair do campo e entra no valor da rota.</span></div>
+        <form id="f-ajuste" class="filtros" data-perm="fechamento" data-ocultar style="align-items:flex-end">
           <label>Ajuste<select name="tipo">${TIPOS_AJ.filter(t => !t[0].startsWith("bonus")).map(t => `<option value="${t[0]}" data-un="${t[2]}">${esc(t[1])}</option>`).join("")}</select></label>
           <label id="aj-valor">Valor<input name="valor" inputmode="decimal" placeholder="0,00" style="width:110px"></label>
           <label style="flex:1;min-width:220px">Motivo *<input name="motivo" required placeholder="Ex.: combinado com a logística"></label>
@@ -649,9 +651,21 @@
       <div class="cartao" style="margin-bottom:16px"><div class="cartao-cab"><h2>Entregas da rota</h2><span class="pequeno muted">Clique na entrega para ver os detalhes · ordem realizada, depois as abertas na sequência sugerida</span></div>
         ${ents.length ? `<div class="rolagem"><table class="t" style="min-width:1100px"><thead><tr><th>Realizada</th><th>Sugerida</th><th>Documento</th><th>Cliente</th><th>Cidade</th><th class="num">Peso</th><th class="num">Valor</th><th>Encerramento</th><th>Horário</th><th>Arquivos</th></tr></thead><tbody>${lista.map(linha).join("")}</tbody></table></div>` : `<div class="vazio">Rota sem documentos.</div>`}
       </div>
-      ${extratoHTML(calc, !!r.concluida_em, r)}`;
+      ${extratoHTML(calc, !!r.concluida_em, r)}
+      <details class="cartao pad" data-perm="admin" data-ocultar style="margin-top:16px"><summary class="laranja" style="cursor:pointer;font-weight:600">Excluir esta rota</summary>
+        <p class="sub">Apaga a rota, as entregas, os itens, as ocorrências e os ajustes do painel e do app. Ela não volta na próxima sincronização. Não dá para desfazer.</p>
+        <form id="f-excluir-rota" class="filtros" style="align-items:flex-end"><label style="flex:1;min-width:240px">Motivo *<input name="motivo" required placeholder="Ex.: ordem de carga lançada errado"></label>
+          <label>Digite o nº da OC (${r.ordemcarga}) *<input name="oc" required inputmode="numeric" style="width:140px"></label><button class="btn" type="submit" style="background:#A33A06">Excluir rota</button></form></details>`;
     $$("button[data-b]", el).forEach(b => b.onclick = () => verArquivo(b.dataset.b, b.dataset.c, !!b.dataset.pdf));
     ligarExtrato(el, id);
+    const fx = $("#f-excluir-rota", el);
+    if (fx) fx.onsubmit = async ev => {
+      ev.preventDefault();
+      if (fx.oc.value.trim() !== String(r.ordemcarga)) { aviso("O número da OC não confere."); return; }
+      const b = $("button[type=submit]", fx); b.disabled = true;
+      try { await rpc("admin_excluir_rota", { p_rota: id, p_motivo: fx.motivo.value }); aviso("Rota " + r.ordemcarga + " excluída."); location.hash = "#/rotas"; }
+      catch (e) { aviso("Não excluiu: " + e.message, 6000); b.disabled = false; }
+    };
     $$("tr[data-nunota]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a, button, input")) return; abrirGaveta(id, tr.dataset.nunota, lista, ocsPor); });
     const mEnt = location.hash.match(/\/entrega\/(\d+)/);
     const reabrir = mEnt ? mEnt[1] : gaveta && gaveta.rota === id ? gaveta.nunota : null;
@@ -668,7 +682,7 @@
     const ativos = ms.filter(m => m.ativo).length;
     el.innerHTML = `
       <div class="topo"><div><div class="kicker">Motoristas</div><h1>Motoristas</h1><p class="sub">${ms.length} cadastrados · ${ativos} ativos · só entram no app as rotas de motoristas ativos daqui</p></div>
-        <a class="btn" href="#/motorista/novo">+ Cadastrar motorista</a></div>
+        <a class="btn" href="#/motorista/novo" data-perm="operacao" data-ocultar>+ Cadastrar motorista</a></div>
       <div class="cartao pad filtros"><label class="largo">Buscar<input id="busca-mot" placeholder="Nome, placa, CNPJ, RG ou código"></label>
         <label>Situação<select id="sit-mot">${opcoes([["", "Todos"], ["disp", "Disponível"], ["rota", "Em rota"], ["inativo", "Inativo"]], "")}</select></label></div>
       <div class="cartao"><div class="rolagem"><table class="t" style="min-width:1000px"><thead><tr><th>Motorista</th><th>Código Sankhya</th><th>Documento</th><th>Veículo</th><th>Placa</th><th class="num">Capacidade</th><th>Último dia rodado</th><th>Login no app</th><th>Situação</th></tr></thead><tbody id="lista-mot">
@@ -692,7 +706,7 @@
     el.innerHTML = `
       <a class="voltar" href="#/motoristas">‹ Voltar para motoristas</a>
       <div class="topo"><div><div class="kicker">Motoristas</div><h1>${novo ? "Cadastrar motorista" : esc(m.nome)}</h1><p class="sub">${novo ? "Cadastre primeiro o motorista como parceiro no Sankhya e use o código dele aqui." : "Código no Sankhya " + m.cod_parceiro}</p></div></div>
-      <form id="f-mot" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
+      <form id="f-mot" data-perm="operacao" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
         <section class="cartao secao"><h2>Dados do motorista</h2><div class="grade-form">
           <label>Código do parceiro no Sankhya *<input name="cod_parceiro" inputmode="numeric" required value="${v("cod_parceiro")}" ${novo ? "" : "readonly"}></label>
           <label class="largo">Nome *<input name="nome" required value="${v("nome")}"></label>
@@ -712,9 +726,9 @@
           <label class="largo">Observação<input name="observacao" value="${v("observacao")}"></label>
         </div></section>
         <p id="erro-mot" class="erro" hidden></p>
-        <div class="acoes"><a class="btn2" href="#/motoristas">Cancelar</a><button class="btn" type="submit">Salvar motorista</button></div>
+        <div class="acoes"><a class="btn2" href="#/motoristas">Cancelar</a><button class="btn" type="submit" data-perm="operacao" data-ocultar>Salvar motorista</button></div>
       </form>
-      <form id="f-login" class="cartao secao" style="max-width:980px">
+      <form id="f-login" class="cartao secao" data-perm="operacao" style="max-width:980px">
         <h2>Acesso ao app</h2><p class="sub">${m.cpf_login ? "Login atual: CPF " + esc(m.cpf_login) + ". Preencha para trocar a senha." : "O motorista entra no app com CPF e senha."}${novo ? " Salve o motorista antes de criar o login." : ""}</p>
         <div class="grade-form"><label>CPF do login<input name="cpf" inputmode="numeric" value="${v("cpf_login")}" ${novo ? "disabled" : ""}></label>
         <label>Senha (mín. 6)<input name="senha" type="password" autocomplete="new-password" ${novo ? "disabled" : ""}></label>
@@ -818,7 +832,7 @@
         ${conc.map(r => { const c = r.calculo || {}; const s = sitDe(r); const pend = pendReais(c);
           return `<tr class="clicavel" data-rota="${esc(r.id)}"><td><a class="oc" href="#/rota/${encodeURIComponent(r.id)}/fechamento">${r.ordemcarga}</a></td><td>${dataBR(r.data_inicio)}</td><td>${esc(r.motorista || "")}</td><td>${esc(r.regiao || "—")}</td><td>${esc(c.regra || "—")}</td>
             <td class="num">${r.qtd_encerradas}/${r.qtd_documentos}${(devPor[r.id] || []).length ? ` <span class="pequeno laranja">${(devPor[r.id] || []).length} dev.</span>` : ""}</td><td class="num">${kgFmt(c.peso_kg)}</td><td class="num">${kgFmt(r.peso_entregue_kg)} <span class="pequeno muted">${pct(r.peso_entregue_kg, r.peso_programado_kg)}</span></td>
-            <td class="num">${r.calculo ? kmCalc(c) : "—"}</td><td>${c.classe === "FIOR" ? (c.bonus ? "Sim" : "Não") : "—"}</td><td class="num"><input aria-label="Pedágio ou descarga da rota ${r.ordemcarga}" data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:90px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></td><td class="num">${reais(c.calculado)}</td><td class="num"><b>${reais(c.total)}</b>${c.valor_combinado != null ? '<div class="pequeno muted">combinado</div>' : ""}<div><button type="button" class="lnk pequeno" data-calc="${esc(r.id)}">Ver cálculo</button></div></td>
+            <td class="num">${r.calculo ? kmCalc(c) : "—"}</td><td>${c.classe === "FIOR" ? (c.bonus ? "Sim" : "Não") : "—"}</td><td class="num"><input aria-label="Pedágio ou descarga da rota ${r.ordemcarga}" data-perm="fechamento" data-pedagio="${esc(r.id)}" inputmode="decimal" placeholder="0,00" style="width:90px" value="${r.pedagio_descarga != null ? nf(r.pedagio_descarga, 2) : ""}"></td><td class="num">${reais(c.calculado)}</td><td class="num"><b>${reais(c.total)}</b>${c.valor_combinado != null ? '<div class="pequeno muted">combinado</div>' : ""}<div><button type="button" class="lnk pequeno" data-calc="${esc(r.id)}">Ver cálculo</button></div></td>
             <td class="num">${c.total != null && Number(r.peso_entregue_kg) ? reais(c.total / r.peso_entregue_kg) : "—"}</td><td title="${esc(pend.join(" "))}">${chipS[s]}</td></tr>
             <tr class="calc-linha" data-calc-de="${esc(r.id)}" hidden><td colspan="15" style="background:#F7F8FA">${calculoCurto(c, r)}</td></tr>`; }).join("")}
       </tbody></table></div>` : `<div class="vazio">Nenhuma rota concluída nesse período.</div>`}</div>
@@ -867,14 +881,14 @@
     el.innerHTML = `
       <a class="voltar" href="#/fechamentos">‹ Voltar para fechamentos</a>
       <div class="topo"><div><div class="kicker">Fechamentos</div><h1>Tabela de preços</h1><p class="sub">Regras e valores usados no cálculo de cada rota. Em vigor hoje: tabela de ${dataBR(atual.vigente_desde)}${atual.alterado_por ? ", salva por " + esc(atual.alterado_por) : ""}.</p></div></div>
-      <form id="f-precos" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
+      <form id="f-precos" data-perm="precos" style="display:flex;flex-direction:column;gap:16px;max-width:980px">
         ${grupo("Fiorino", ["fior_diaria", "fior_franquia_km", "fior_km", "recarga_kg", "bonus"], `<p class="sub">1ª ordem de carga do motorista no dia = <b>diária</b>: diária + KM excedente + bônus. Saídas seguintes = <b>recarga</b>: kg carregado × valor + KM excedente + bônus.</p>`)}
         ${grupo("HR, 3/4, VUC e Toco", ["hr_kg", "hr_viagem_km", "hr_km"], `<p class="sub">Sem diária e sem bônus. Em BH / região paga o peso carregado; em viagem paga o KM inteiro rodado (no lugar do peso).</p>`)}
         ${grupo("Todos os veículos", ["loja"], `<p class="sub">Pedágio / descarga é digitado em cada rota no Fechamentos e somado ao valor.</p>`)}
         <section class="cartao secao"><h2>Bônus de conclusão de rota</h2><div class="grade-form">
           <label class="largo">TOPs que não tiram o bônus <span class="pequeno muted">(separadas por vírgula)</span><input name="tops" value="${esc((atual.tops_nao_venda || []).join(", "))}"><span class="pequeno muted" style="font-weight:400">Pedidos (troca, bonificação, reposição) já não contam. Aqui entram notas que também não devem tirar o bônus, como bonificação com nota (601).</span></label>
         </div></section>
-        <section class="cartao secao"><h2>Salvar</h2><div class="grade-form">
+        <section class="cartao secao" data-perm="precos" data-ocultar><h2>Salvar</h2><div class="grade-form">
           <label>Vale a partir de *<input name="vigente_desde" type="date" required value="${h}"></label>
           <label class="largo">Observação<input name="observacao" placeholder="Ex.: reajuste combinado com os motoristas"></label>
           <label class="largo" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="recalcular" style="width:auto"> Recalcular rotas já concluídas a partir dessa data</label>
@@ -901,6 +915,107 @@
     };
   }
 
+  /* ---------- tela: usuários do painel (só administrador) ---------- */
+  const PERFIS = {
+    administrador: ["Administrador", "Tudo: inclui e exclui usuários, exclui rotas e altera a tabela de preços."],
+    logistica: ["Logística", "Todas as telas menos Usuários. Cadastra motoristas e faz qualquer edição, menos excluir rotas e alterar a tabela de preços."],
+    financeiro: ["Financeiro", "Só visualiza, mas edita os fechamentos, o valor da rota e a tabela de preços."],
+    comercial: ["Comercial", "Só visualiza. Não edita nada."]
+  };
+  const fmtCPF = c => { const d = soDigitos(c); return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : esc(c || ""); };
+  async function telaUsuarios(el) {
+    if (!pode("admin")) { el.innerHTML = `<div class="cartao pad">Só administradores acessam esta tela.</div>`; return; }
+    if (!silencioso) el.innerHTML = carregando("Usuários");
+    const us = await todos("/rest/v1/gestores?select=usuario_id,nome,sobrenome,cpf,email,perfil,ativo,criado_em&order=nome.asc");
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Usuários</div><h1>Usuários do painel</h1><p class="sub">Quem acessa o painel e o que cada um pode fazer</p></div>
+        <a class="btn" href="#/usuario/novo">+ Novo usuário</a></div>
+      <div class="cartao">${us.length ? `<div class="rolagem"><table class="t" style="min-width:760px"><thead><tr><th>Nome</th><th>CPF</th><th>Perfil</th><th>Situação</th><th>Desde</th></tr></thead><tbody>
+        ${us.map(u => `<tr class="clicavel" data-usuario="${esc(u.usuario_id)}"><td><a class="oc" href="#/usuario/${esc(u.usuario_id)}">${esc([u.nome, u.sobrenome].filter(Boolean).join(" "))}</a>${u.usuario_id === sessao.uid ? ' <span class="pequeno muted">(você)</span>' : ""}</td><td>${u.cpf ? fmtCPF(u.cpf) : `<span class="laranja">sem CPF</span> <span class="pequeno muted">entra com ${esc(u.email || "")}</span>`}</td>
+          <td><span class="chip ${u.perfil === "administrador" ? "c-azul" : "c-cinza"}">${esc((PERFIS[u.perfil] || [u.perfil])[0])}</span></td><td>${u.ativo ? '<span class="chip c-verde">Ativo</span>' : '<span class="chip c-cinza">Inativo</span>'}</td><td>${dataBR(u.criado_em)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="vazio">Nenhum usuário.</div>`}</div>
+      <div class="cartao pad" style="margin-top:16px"><h2>Perfis</h2><ul class="itens">${Object.values(PERFIS).map(p => `<li><b>${p[0]}:</b> ${p[1]}</li>`).join("")}</ul></div>`;
+    $$("tr[data-usuario]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = "#/usuario/" + tr.dataset.usuario; });
+  }
+  async function telaUsuario(el, id) {
+    if (!pode("admin")) { el.innerHTML = `<div class="cartao pad">Só administradores acessam esta tela.</div>`; return; }
+    const novo = id === "novo";
+    let u = { nome: "", sobrenome: "", cpf: "", perfil: "logistica", ativo: true };
+    if (!novo) {
+      const r = await chamar(`/rest/v1/gestores?select=usuario_id,nome,sobrenome,cpf,email,perfil,ativo&usuario_id=eq.${encodeURIComponent(id)}`);
+      if (!r || !r[0]) { el.innerHTML = `<a class="voltar" href="#/usuarios">‹ Voltar para usuários</a><div class="cartao pad">Usuário não encontrado.</div>`; return; }
+      u = r[0];
+    }
+    const eu = u.usuario_id === sessao.uid;
+    el.innerHTML = `
+      <a class="voltar" href="#/usuarios">‹ Voltar para usuários</a>
+      <div class="topo"><div><div class="kicker">Usuários</div><h1>${novo ? "Novo usuário" : esc([u.nome, u.sobrenome].filter(Boolean).join(" "))}</h1><p class="sub">${novo ? "O usuário entra no painel com o CPF e a senha cadastrados aqui." : u.cpf ? "Entra no painel com o CPF " + fmtCPF(u.cpf) + "." : "Ainda entra com o e-mail " + esc(u.email || "") + ". Ao salvar um CPF, passa a entrar com o CPF."}</p></div></div>
+      <form id="f-usuario" style="display:flex;flex-direction:column;gap:16px;max-width:820px">
+        <section class="cartao secao"><h2>Dados</h2><div class="grade-form">
+          <label>Nome *<input name="nome" required value="${esc(u.nome || "")}"></label>
+          <label>Sobrenome<input name="sobrenome" value="${esc(u.sobrenome || "")}"></label>
+          <label>CPF *<input name="cpf" required inputmode="numeric" value="${u.cpf ? fmtCPF(u.cpf) : ""}" placeholder="000.000.000-00"></label>
+          <label>${novo ? "Senha *" : "Nova senha"} <span class="pequeno muted">(mín. 8)</span><input name="senha" type="password" autocomplete="new-password" ${novo ? "required" : ""} placeholder="${novo ? "" : "deixe em branco para manter"}"></label>
+          <label>Perfil *<select name="perfil">${opcoes(Object.entries(PERFIS).map(([k, p]) => [k, p[0]]), u.perfil)}</select></label>
+          <label>Situação<select name="ativo">${opcoes([["true", "Ativo"], ["false", "Inativo (não entra)"]], String(u.ativo))}</select></label>
+        </div><p class="sub" id="perfil-desc"></p></section>
+        <div class="acoes" style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap">
+          <div>${!novo && !eu ? `<button class="btn2" type="button" id="excluir-usuario" style="color:#A33A06">Excluir usuário</button>` : ""}</div>
+          <div style="display:flex;gap:8px"><a class="btn2" href="#/usuarios">Cancelar</a><button class="btn" type="submit">Salvar usuário</button></div></div>
+      </form>`;
+    const f = $("#f-usuario");
+    const desc = () => { $("#perfil-desc").textContent = (PERFIS[f.perfil.value] || ["", ""])[1]; };
+    f.perfil.onchange = desc; desc();
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const cpf = soDigitos(f.cpf.value);
+      if (cpf.length !== 11) { aviso("CPF deve ter 11 números."); return; }
+      if (f.senha.value && f.senha.value.length < 8) { aviso("A senha precisa ter pelo menos 8 caracteres."); return; }
+      const btn = $("button[type=submit]", f); btn.disabled = true;
+      try {
+        await rpc("admin_salvar_usuario", { p_id: novo ? null : u.usuario_id, p_nome: f.nome.value, p_sobrenome: f.sobrenome.value, p_cpf: cpf, p_perfil: f.perfil.value, p_ativo: f.ativo.value === "true", p_senha: f.senha.value || null });
+        aviso("Usuário salvo.");
+        if (eu) await carregarPerfil();
+        location.hash = "#/usuarios";
+      } catch (e) { aviso("Não salvou: " + e.message, 6000); btn.disabled = false; }
+    };
+    const ex = $("#excluir-usuario");
+    if (ex) ex.onclick = async () => {
+      if (!window.confirm(`Excluir o usuário ${[u.nome, u.sobrenome].filter(Boolean).join(" ")}? Ele perde o acesso ao painel. Não dá para desfazer.`)) return;
+      ex.disabled = true;
+      try { await rpc("admin_excluir_usuario", { p_id: u.usuario_id }); aviso("Usuário excluído."); location.hash = "#/usuarios"; }
+      catch (e) { aviso("Não excluiu: " + e.message, 6000); ex.disabled = false; }
+    };
+  }
+
+  /* ---------- perfil e permissões ---------- */
+  const PODE = { operacao: ["administrador", "logistica"], fechamento: ["administrador", "logistica", "financeiro"], precos: ["administrador", "financeiro"], admin: ["administrador"] };
+  const pode = acao => !!(sessao && PODE[acao] && PODE[acao].includes(sessao.perfil));
+  async function carregarPerfil() {
+    const r = await chamar("/rest/v1/rpc/meu_perfil", { metodo: "POST", corpo: {} });
+    let eu = null;
+    try { const tok = JSON.parse(atob(sessao.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); sessao.uid = tok.sub; } catch (e) { }
+    if (sessao.uid) { const g = await chamar(`/rest/v1/gestores?select=nome,sobrenome,perfil&usuario_id=eq.${sessao.uid}`); eu = g && g[0]; }
+    sessao.perfil = r || "comercial";
+    sessao.nome = eu ? [eu.nome, eu.sobrenome].filter(Boolean).join(" ") : sessao.email;
+    ls.set("painel_sessao", sessao);
+    mostrarQuem();
+  }
+  function mostrarQuem() {
+    $("#quem").textContent = sessao ? `${sessao.nome || sessao.email || ""} · ${(PERFIS[sessao.perfil] || [""])[0]}` : "";
+    const lk = $('.menu a[data-menu="usuarios"]'); if (lk) lk.hidden = !pode("admin");
+  }
+  // desliga ou esconde o que o perfil não pode editar (marcado com data-perm)
+  function aplicarPermissoes(raiz) {
+    $$("[data-perm]", raiz).forEach(n => {
+      if (pode(n.dataset.perm)) return;
+      if ("ocultar" in n.dataset) { n.hidden = true; return; }
+      const alvos = n.matches("input,select,button,textarea") ? [n] : $$("input,select,button,textarea", n);
+      alvos.forEach(x => { x.disabled = true; });
+      n.classList.add("so-leitura");
+    });
+  }
+
   /* ---------- navegação ---------- */
   let timer = null, rodando = 0, silencioso = false;
   function agendar() {
@@ -916,19 +1031,19 @@
     if (!sessao) { mostrarLogin(); return; }
     const h = location.hash.replace(/^#\/?/, "") || "painel";
     const [pag, arg] = h.split("/").map(decodeURIComponent);
-    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos", alertas: "alertas" }[pag] || "painel";
+    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos", alertas: "alertas", usuarios: "usuarios", usuario: "usuarios" }[pag] || "painel";
     $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
     if (pag !== "rota" && gaveta) fecharGaveta();
     const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
     silencioso = manterRolagem === true && !!el.firstElementChild; // atualização: troca o conteúdo sem mostrar "Carregando"
-    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas }[pag] || telaPainel;
-    try { await tela(el, arg); }
+    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas, usuarios: telaUsuarios, usuario: telaUsuario }[pag] || telaPainel;
+    try { await tela(el, arg); if (vez === rodando) aplicarPermissoes(el); }
     catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
     if (manterRolagem === true) window.scrollTo(0, y); else window.scrollTo(0, 0);
     if (vez === rodando && (pag === "painel" || pag === "" || pag === "rota" || pag === "alertas")) agendar();
   }
   function mostrarLogin() { $("#app").hidden = true; $("#login").hidden = false; }
-  function mostrarApp() { $("#login").hidden = true; $("#app").hidden = false; $("#quem").textContent = (sessao && sessao.email) || ""; }
+  function mostrarApp() { $("#login").hidden = true; $("#app").hidden = false; mostrarQuem(); }
 
   $("#form-login").onsubmit = async ev => {
     ev.preventDefault();
@@ -943,5 +1058,5 @@
   window.addEventListener("hashchange", () => rotear());
   document.addEventListener("keydown", ev => { if (ev.key === "Escape") { if (!$("#foto").hidden) $("#foto-fechar").click(); else if (gaveta) fecharGaveta(); } });
   $("#gaveta-fundo").onclick = () => fecharGaveta();
-  if (sessao) { mostrarApp(); rotear(); vigiar(); } else mostrarLogin();
+  if (sessao) { mostrarApp(); carregarPerfil().catch(() => { }).then(() => { rotear(); vigiar(); }); } else mostrarLogin();
 })();

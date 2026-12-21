@@ -149,3 +149,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid #1F4FB8;outline-offset
 .g-pe{display:flex;justify-content:space-between;align-items:center;padding:12px 20px;border-top:1px solid #E6E8EC}
 .g-pe .btn2{height:38px}
 tr.sel-entrega td{background:#EAF0FC !important}
+
+/* perfis */
+.menu a[hidden],[data-perm][hidden]{display:none !important}
+.so-leitura input:disabled,.so-leitura select:disabled{background:#F7F8FA;color:#3A404C;cursor:default}
