@@ -209,6 +209,21 @@
     const [rotas, ents, ocs] = await Promise.all([rotasDesde(desde), entregasDesde(desde), ocorrenciasDesde(new Date(desde + "T00:00:00-03:00").toISOString())]);
     return montarAlertas(rotas, ents, ocs);
   }
+  // contador do menu = alertas (sem rota parada) que ainda não foram vistos na tela de alertas
+  let ultimosAlertas = [];
+  const CHAVE_LIDOS = "painel_alertas_lidos";
+  function contarNaoLidos() {
+    const contam = ultimosAlertas.filter(a => a.tipo !== "parada");
+    let lidos = ls.get(CHAVE_LIDOS, null);
+    if (!Array.isArray(lidos)) { lidos = contam.map(a => a.id); ls.set(CHAVE_LIDOS, lidos); } // 1ª vez neste computador
+    const ja = new Set(lidos);
+    marcarMenu(contam.filter(a => !ja.has(a.id)).length);
+  }
+  function marcarTodosLidos(lista) {
+    const lidos = ls.get(CHAVE_LIDOS, []) || [];
+    ls.set(CHAVE_LIDOS, [...new Set(lidos.concat(lista.filter(a => a.tipo !== "parada").map(a => a.id)))].slice(-3000));
+    marcarMenu(0);
+  }
   const deHoje = a => a.agora || (a.quando && isoSP(new Date(a.quando)) === hoje());
   function marcarMenu(n) {
     const b = $("#menu-alertas-n"); if (!b) return;
@@ -230,7 +245,8 @@
         vistos = [...new Set(vistos.concat(ids))];
       }
       ls.set(chave, vistos.slice(-3000));
-      marcarMenu(alertas.filter(a => deHoje(a) && a.tipo !== "parada").length);
+      ultimosAlertas = alertas;
+      contarNaoLidos();
     } catch (e) { }
     if (sessao) vigiaT = setTimeout(vigiar, ATUALIZAR_MS);
   }
@@ -256,7 +272,9 @@
   async function telaAlertas(el) {
     if (!silencioso) el.innerHTML = carregando("Alertas");
     const dias = { hoje: 0, "7": 7, "30": 30 }[filtroAlertas.periodo] ?? 0;
-    let lista = await carregarAlertas(diasAtras(Math.max(dias, 1)));
+    const todosAl = await carregarAlertas(diasAtras(Math.max(dias, DIAS_VIGIA)));
+    marcarTodosLidos(todosAl.concat(ultimosAlertas));
+    let lista = todosAl;
     lista = filtroAlertas.periodo === "hoje" ? lista.filter(deHoje) : lista.filter(a => a.agora || !a.quando || isoSP(new Date(a.quando)) >= diasAtras(dias));
     const mots = [...new Set(lista.map(a => a.motorista).filter(Boolean))].sort();
     const porTipo = agrupar(lista, a => a.tipo);
