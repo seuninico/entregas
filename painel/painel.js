@@ -1036,7 +1036,7 @@
 
   /* ---------- tela: devoluções (produtos que voltam para a fábrica) ---------- */
   const SIT_DEV = { devolvida_total: "Total", devolvida_parcial: "Parcial", aguardando_nota: "Troca de nota", substituida: "Troca de nota" };
-  let filtroDev = { de: "", ate: "", motorista: "", oc: "", nota: "", cliente: "" };
+  let filtroDev = { de: "", ate: "", motorista: "", busca: "" };
   async function itensDevolvidos(de, ate) {
     // de/ate = datas (AAAA-MM-DD) do encerramento, no fuso de SP
     const ini = new Date(de + "T00:00:00-03:00").toISOString();
@@ -1056,9 +1056,10 @@
     const mots = [...new Set(lista.map(l => l.motorista).filter(Boolean))].sort();
     const f = filtroDev;
     if (f.motorista) lista = lista.filter(l => l.motorista === f.motorista);
-    if (f.oc) lista = lista.filter(l => String(l.oc).includes(soDigitos(f.oc)));
-    if (f.nota) lista = lista.filter(l => String(l.numnota || l.nunota).includes(soDigitos(f.nota)));
-    if (f.cliente) lista = lista.filter(l => norm(l.cliente).includes(norm(f.cliente)));
+    if (f.busca) {
+      const termos = norm(f.busca).split(/\s+/).filter(Boolean);
+      lista = lista.filter(l => { const txt = norm([l.oc, l.numnota, l.nunota, l.cliente, l.cidade, l.produto, l.codprod].join(" ")); return termos.every(t => txt.includes(t)); });
+    }
     lista.sort((a, b) => (b.data || "").localeCompare(a.data || "") || (a.oc - b.oc) || a.cliente.localeCompare(b.cliente));
     const docs = new Set(lista.map(l => l.nunota));
     const pesoT = lista.reduce((s, l) => s + l.peso, 0);
@@ -1071,9 +1072,7 @@
         <label>De<input type="date" name="de" value="${esc(f.de)}"></label>
         <label>Até<input type="date" name="ate" value="${esc(f.ate)}"></label>
         <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], f.motorista)}</select></label>
-        <label>Ordem de carga<input name="oc" inputmode="numeric" value="${esc(f.oc)}" style="width:130px"></label>
-        <label>Nº da nota<input name="nota" inputmode="numeric" value="${esc(f.nota)}" style="width:130px"></label>
-        <label style="flex:1;min-width:180px">Cliente<input name="cliente" value="${esc(f.cliente)}" placeholder="Nome do cliente"></label>
+        <label class="largo" style="flex:1;min-width:260px">Buscar<input name="busca" value="${esc(f.busca || "")}" placeholder="Ordem de carga, nº da nota, cliente ou item"></label>
         <button class="btn" type="submit">Filtrar</button>
       </form>
       <div class="cartao pad" style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px">
