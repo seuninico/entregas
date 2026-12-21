@@ -1034,6 +1034,86 @@
     });
   }
 
+  /* ---------- tela: devoluções (produtos que voltam para a fábrica) ---------- */
+  const SIT_DEV = { devolvida_total: "Total", devolvida_parcial: "Parcial", aguardando_nota: "Troca de nota", substituida: "Troca de nota" };
+  let filtroDev = { de: "", ate: "", motorista: "", oc: "", nota: "", cliente: "" };
+  async function itensDevolvidos(de, ate) {
+    // de/ate = datas (AAAA-MM-DD) do encerramento, no fuso de SP
+    const ini = new Date(de + "T00:00:00-03:00").toISOString();
+    const fim = new Date(new Date(ate + "T00:00:00-03:00").getTime() + 864e5).toISOString();
+    const linhas = await todos(`/rest/v1/itens?select=nunota,sequencia,codprod,produto,qtd,unidade,peso_kg,qtd_devolvida,entregas!inner(nunota,numnota,tipo,situacao,cliente,cod_cliente,cidade,encerrada_em,motivo_devolucao,rota_id,rotas!inner(id,ordemcarga,motorista,cod_motorista,data_inicio))&qtd_devolvida=gt.0&entregas.encerrada_em=gte.${encodeURIComponent(ini)}&entregas.encerrada_em=lt.${encodeURIComponent(fim)}&order=nunota.asc,sequencia.asc`);
+    return linhas.map(i => {
+      const e = i.entregas || {}, r = e.rotas || {};
+      const peso = Number(i.qtd) > 0 ? Number(i.peso_kg || 0) * Number(i.qtd_devolvida) / Number(i.qtd) : 0;
+      return { data: isoSP(new Date(e.encerrada_em)), quando: e.encerrada_em, rota: r.id || e.rota_id, oc: r.ordemcarga, motorista: r.motorista || "", nunota: i.nunota, doc: docNome(e), numnota: e.numnota, cliente: e.cliente || "", cidade: e.cidade || "",
+        tipo: SIT_DEV[e.situacao] || e.situacao, motivo: e.motivo_devolucao || "", codprod: i.codprod, produto: i.produto || "", qtd: Number(i.qtd_devolvida), unidade: i.unidade || "", peso };
+    });
+  }
+  async function telaDevolucoes(el) {
+    if (!silencioso) el.innerHTML = carregando("Devoluções");
+    if (!filtroDev.de) { filtroDev.de = diasAtras(7); filtroDev.ate = hoje(); }
+    let lista = await itensDevolvidos(filtroDev.de, filtroDev.ate);
+    const mots = [...new Set(lista.map(l => l.motorista).filter(Boolean))].sort();
+    const f = filtroDev;
+    if (f.motorista) lista = lista.filter(l => l.motorista === f.motorista);
+    if (f.oc) lista = lista.filter(l => String(l.oc).includes(soDigitos(f.oc)));
+    if (f.nota) lista = lista.filter(l => String(l.numnota || l.nunota).includes(soDigitos(f.nota)));
+    if (f.cliente) lista = lista.filter(l => norm(l.cliente).includes(norm(f.cliente)));
+    lista.sort((a, b) => (b.data || "").localeCompare(a.data || "") || (a.oc - b.oc) || a.cliente.localeCompare(b.cliente));
+    const docs = new Set(lista.map(l => l.nunota));
+    const pesoT = lista.reduce((s, l) => s + l.peso, 0);
+    const porProd = Object.values(lista.reduce((o, l) => { const k = l.produto + "|" + l.unidade; (o[k] = o[k] || { produto: l.produto, unidade: l.unidade, qtd: 0, peso: 0, n: 0 }); o[k].qtd += l.qtd; o[k].peso += l.peso; o[k].n++; return o; }, {})).sort((a, b) => b.peso - a.peso);
+    const qtdFmt = (q, u) => `${nf(q, 0, 3)} ${esc(u)}`;
+    cache.dev = lista;
+    el.innerHTML = `
+      <div class="topo"><div><div class="kicker">Devoluções</div><h1>Devoluções</h1><p class="sub">Produtos que voltam para a fábrica: devoluções totais, parciais e trocas de nota, pela data em que o motorista registrou</p></div></div>
+      <form class="cartao pad filtros" id="f-dev">
+        <label>De<input type="date" name="de" value="${esc(f.de)}"></label>
+        <label>Até<input type="date" name="ate" value="${esc(f.ate)}"></label>
+        <label>Motorista<select name="motorista">${opcoes([["", "Todos"], ...mots.map(m => [m, m])], f.motorista)}</select></label>
+        <label>Ordem de carga<input name="oc" inputmode="numeric" value="${esc(f.oc)}" style="width:130px"></label>
+        <label>Nº da nota<input name="nota" inputmode="numeric" value="${esc(f.nota)}" style="width:130px"></label>
+        <label style="flex:1;min-width:180px">Cliente<input name="cliente" value="${esc(f.cliente)}" placeholder="Nome do cliente"></label>
+        <button class="btn" type="submit">Filtrar</button>
+      </form>
+      <div class="cartao pad" style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px">
+        <div style="flex:1;min-width:220px"><h2 style="margin:0">Relatório em Excel</h2><p class="sub" style="margin:4px 0 0">Devoluções de um dia: ordem de carga, motorista, cliente, item, quantidade e peso.</p></div>
+        <label style="flex:none">Data das devoluções<input type="date" id="dev-data" style="width:180px" value="${esc(f.ate || hoje())}"></label>
+        <button class="btn" type="button" id="dev-excel">Gerar Excel</button>
+      </div>
+      <div class="kpis">${kpi("Documentos com devolução", docs.size)}${kpi("Itens devolvidos", lista.length)}${kpi("Peso devolvido", kgFmt(pesoT))}${kpi("Clientes", new Set(lista.map(l => l.cliente)).size)}</div>
+      <div>
+        <div class="cartao" style="margin-bottom:16px"><div class="cartao-cab"><h2>Itens devolvidos</h2><span class="pequeno muted">${dataBR(f.de)} a ${dataBR(f.ate)}</span></div>
+          ${lista.length ? `<div class="rolagem"><table class="t" style="min-width:1050px"><thead><tr><th>Data</th><th>OC</th><th>Motorista</th><th>Nota</th><th>Cliente</th><th>Tipo</th><th>Item</th><th class="num">Quantidade</th><th class="num">Peso</th></tr></thead><tbody>
+          ${lista.map(l => `<tr class="clicavel" data-ir="#/rota/${encodeURIComponent(l.rota)}/entrega/${l.nunota}"><td>${dataBR(l.data)}</td><td><a class="oc" href="#/rota/${encodeURIComponent(l.rota)}">${l.oc}</a></td><td>${esc(l.motorista)}</td><td>${esc(l.doc)}</td><td><b>${esc(l.cliente)}</b><div class="pequeno muted">${esc(l.cidade)}</div></td><td><span class="chip ${l.tipo === "Total" ? "c-laranja" : "c-cinza"}">${esc(l.tipo)}</span>${l.motivo ? `<div class="pequeno muted">${esc(l.motivo)}</div>` : ""}</td><td>${esc(l.produto)}</td><td class="num">${qtdFmt(l.qtd, l.unidade)}</td><td class="num">${nf(l.peso, 1, 1)} kg</td></tr>`).join("")}
+          </tbody></table></div>` : `<div class="vazio">Nenhuma devolução com esses filtros.</div>`}
+        </div>
+        <div class="cartao" style="max-width:760px"><div class="cartao-cab"><h2>Resumo por produto</h2><span class="pequeno muted">o que volta</span></div>
+          ${porProd.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th></tr></thead><tbody>${porProd.map(p => `<tr><td>${esc(p.produto)}</td><td class="num">${qtdFmt(p.qtd, p.unidade)}</td><td class="num">${nf(p.peso, 1, 1)} kg</td></tr>`).join("")}
+            <tr><td><b>Total</b></td><td></td><td class="num"><b>${nf(pesoT, 1, 1)} kg</b></td></tr></tbody></table>` : `<div class="vazio">—</div>`}
+        </div>
+      </div>`;
+    $("#f-dev").onsubmit = ev => { ev.preventDefault(); filtroDev = Object.fromEntries(new FormData(ev.target).entries()); if (filtroDev.ate < filtroDev.de) filtroDev.ate = filtroDev.de; rotear(true); };
+    $$("#f-dev select").forEach(s => s.onchange = () => $("#f-dev").requestSubmit());
+    $$("tr[data-ir]", el).forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = tr.dataset.ir; });
+    $("#dev-excel").onclick = async () => {
+      const dia = $("#dev-data").value; if (!dia) { aviso("Escolha a data das devoluções."); return; }
+      const b = $("#dev-excel"); b.disabled = true;
+      try {
+        const ls2 = (await itensDevolvidos(dia, dia)).sort((a, c) => (a.oc - c.oc) || a.cliente.localeCompare(c.cliente) || a.produto.localeCompare(c.produto));
+        if (!ls2.length) { aviso("Nenhuma devolução registrada em " + dataBR(dia) + "."); return; }
+        const r3 = n => Math.round(n * 1000) / 1000;
+        const linhas = [["Ordem de carga", "Motorista", "Cliente", "Nota", "Item", "Quantidade", "Unidade", "Peso (kg)"]]
+          .concat(ls2.map(l => [l.oc, l.motorista, l.cliente, l.doc, l.produto, r3(l.qtd), l.unidade, r3(l.peso)]))
+          .concat([["Total", "", "", "", "", "", "", r3(ls2.reduce((s, l) => s + l.peso, 0))]]);
+        const blob = gerarXlsx("Devoluções " + dataBR(dia).replace(/\//g, "-"), linhas, { larguras: [15, 32, 36, 14, 40, 12, 10, 12], formatos: ["0", "", "", "", "", "0.000", "", "0.000"], negritoUltima: true });
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `devolucoes-${dia}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      } catch (e) { aviso("Não gerou a planilha: " + e.message); }
+      finally { b.disabled = false; }
+    };
+  }
+
   /* ---------- navegação ---------- */
   let timer = null, rodando = 0, silencioso = false;
   function agendar() {
@@ -1049,12 +1129,12 @@
     if (!sessao) { mostrarLogin(); return; }
     const h = location.hash.replace(/^#\/?/, "") || "painel";
     const [pag, arg] = h.split("/").map(decodeURIComponent);
-    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos", alertas: "alertas", usuarios: "usuarios", usuario: "usuarios" }[pag] || "painel";
+    const menu = { painel: "painel", rotas: "rotas", rota: "rotas", motoristas: "motoristas", motorista: "motoristas", fechamentos: "fechamentos", precos: "fechamentos", alertas: "alertas", usuarios: "usuarios", usuario: "usuarios", devolucoes: "devolucoes" }[pag] || "painel";
     $$(".menu a").forEach(a => a.classList.toggle("ativo", a.dataset.menu === menu));
     if (pag !== "rota" && gaveta) fecharGaveta();
     const el = $("#tela"); const y = window.scrollY; const vez = ++rodando;
     silencioso = manterRolagem === true && !!el.firstElementChild; // atualização: troca o conteúdo sem mostrar "Carregando"
-    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas, usuarios: telaUsuarios, usuario: telaUsuario }[pag] || telaPainel;
+    const tela = { painel: telaPainel, rotas: telaRotas, rota: telaRota, motoristas: telaMotoristas, motorista: telaMotorista, fechamentos: telaFechamentos, precos: telaPrecos, alertas: telaAlertas, usuarios: telaUsuarios, usuario: telaUsuario, devolucoes: telaDevolucoes }[pag] || telaPainel;
     try { await tela(el, arg); if (vez === rodando) aplicarPermissoes(el); }
     catch (e) { if (vez === rodando && sessao) el.innerHTML = erroTela(e); }
     if (manterRolagem === true) window.scrollTo(0, y); else window.scrollTo(0, 0);
