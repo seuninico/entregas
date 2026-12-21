@@ -8,6 +8,21 @@
   const MIN_PARADA = 40;            // rota parada: minutos sem encerrar entrega na mesma cidade
   const CIDADE_SAIDA = "CONTAGEM";  // toda rota sai da Seu Ninico, em Contagem
   const ATUALIZAR_MS = 60000;
+  const VERSAO = "202612211841";
+  // avisa quando há versão nova do painel publicada (o navegador guarda os arquivos por até 10 min)
+  async function checarVersao() {
+    try {
+      const r = await fetch("versao.json?t=" + Date.now(), { cache: "no-store" });
+      const j = await r.json();
+      if (j.v && j.v !== VERSAO && !$("#nova-versao")) {
+        const d = document.createElement("div"); d.id = "nova-versao"; d.className = "nova-versao";
+        d.innerHTML = 'Há uma versão nova do painel. <button type="button" class="btn">Atualizar agora</button>';
+        d.querySelector("button").onclick = () => location.reload();
+        document.body.appendChild(d);
+      }
+    } catch (e) { }
+  }
+  setInterval(checarVersao, 5 * 60000); setTimeout(checarVersao, 5000);
 
   /* ---------- utilidades ---------- */
   const $ = (s, r = document) => r.querySelector(s);
