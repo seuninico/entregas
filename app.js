@@ -18,6 +18,13 @@
   const reais = n => "R$ " + nf(n, 2);
   const kg = n => nf(n, 0, 1) + " kg";
   const qtdFmt = (q, un) => (String(un || "").toUpperCase() === "KG" ? nf(q, 0, 3) + " kg" : nf(q, 0, 2) + " " + esc(un || ""));
+  // Pacotes em 1 unidade do item (1 CX ou 1 kg). CX: pacotes por caixa; kg: pacotes / kg da nota. null = não sabe.
+  const pctPorUn = i => {
+    const ppc = +i.pacotes_por_caixa;
+    if (String(i.unidade || "").toUpperCase() === "CX" && ppc > 0) return ppc;
+    return +i.qtd > 0 && +i.qtd_padrao > 0 ? +i.qtd_padrao / +i.qtd : null;
+  };
+  const emPacotes = (q, i) => { const k = pctPorUn(i); return k ? ` (${nf(q * k, 0, 1)} pct)` : ""; };
   const dataBR = d => { if (!d) return ""; const [a, m, dd] = String(d).slice(0, 10).split("-"); return `${dd}/${m}/${a}`; };
   const horaBR = t => t ? new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "";
   const agoraISO = () => new Date().toISOString();
@@ -189,6 +196,7 @@
       return;
     }
     e.encerrada_em = q; e.pagamento_recebido = p.p_pagamento_recebido;
+    e.pagamento_forma = p.p_pagamento_recebido ? (p.p_pagamento_forma || "recebido") : null;
     if (a.fn === "registrar_entrega") {
       if (e.substitui && dados.entregas[e.substitui] && dados.entregas[e.substitui].situacao === "aguardando_nota") dados.entregas[e.substitui].situacao = "substituida";
       e.situacao = "entregue"; e.canhoto_arquivo = p.p_canhoto; e.foto_adicional = p.p_foto_adicional; e.motivo_devolucao = null; e.peso_entregue_kg = e.peso_kg;
@@ -560,11 +568,11 @@
         <div class="linha"><span>Valor da nota</span><span class="num">${reais(e.valor)}</span></div>
         ${e.tipo_negociacao ? `<p class="sub">Pagamento: ${esc(e.tipo_negociacao)}</p>` : ""}
         ${rec && !encerrada(e) ? `<div class="receber">À VISTA: receber ${reais(e.valor)} do cliente na entrega</div>` : ""}
-        ${rec && encerrada(e) ? `<p class="sub">${e.pagamento_recebido ? "Valor recebido ✓" : "Valor NÃO recebido"}</p>` : ""}
+        ${rec && encerrada(e) ? `<p class="sub">${e.pagamento_forma === "comprovante_grupo" ? "Comprovante de pagamento enviado no grupo ✓" : e.pagamento_recebido ? "Valor recebido ✓" : "Valor NÃO recebido"}</p>` : ""}
         ${e.observacao ? `<div class="obs">${esc(e.observacao)}</div>` : ""}
         ${e.danfe_arquivo ? `<button class="btn sec b-pdf" data-nunota="${e.nunota}">Ver nota (PDF)</button>` : ""}
         ${e.motivo_devolucao ? `<p><b>Motivo:</b> ${esc(e.motivo_devolucao)}</p>` : ""}
-        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
+        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}${emPacotes(i.qtd_devolvida, i)}</span>` : ""}</span></li>`).join("")}</ul>
         ${!encerrada(e) && e.situacao !== "aguardando_nota" && !bloqueada ? `<div class="dupla">
             <a class="btn verde" href="#entregue/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Entregue</a>
             <a class="btn lar" href="#devolucao/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Devolução</a></div>` : ""}
@@ -660,7 +668,8 @@
       ${campoFoto("f-extra", "Toque para tirar outra foto")}
       ${outros.length ? `<h2>Mesmo canhoto vale para:</h2><p class="sub">Marque só se o mesmo canhoto cobre estas entregas.</p>${outros.map(o => `<label class="opcao"><input type="checkbox" class="outro" value="${o.nunota}"><span>${docNome(o)} · ${reais(o.valor)}</span></label>`).join("")}` : ""}
       ${recs.length ? `<div class="receber">À VISTA: receber ${reais(recs.reduce((s, d) => s + (+d.valor || 0), 0))} de ${recs.map(docNome).join(", ")}</div>
-        <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label>` : ""}
+        <label class="opcao"><input type="radio" name="pgto" value="recebido"><span>Recebi o valor do cliente</span></label>
+        <label class="opcao"><input type="radio" name="pgto" value="comprovante_grupo"><span>Comprovante de pagamento enviado no grupo</span></label>` : ""}
       <p id="erro" class="erro" hidden></p>
       <button class="btn verde" id="b-ok">Confirmar entrega</button>`;
     const docsSel = () => [e].concat($$(".outro:checked").map(c => dados.entregas[c.value]));
@@ -671,17 +680,17 @@
       const err = $("#erro"); err.hidden = true;
       if (!fotosTela["f-canhoto"]) { err.textContent = "Tire a foto do canhoto para confirmar."; err.hidden = false; return; }
       const docs = [e].concat($$(".outro:checked").map(c => dados.entregas[c.value]));
-      const rec = $("#recebido") ? $("#recebido").checked : null;
+      const rec = ($("input[name=pgto]:checked") || {}).value || null; // recebido | comprovante_grupo
       const naoConfere = docs.filter(d => conf.res[d.nunota] === "nao_confere");
       if (naoConfere.length && !confirm(`O número ${naoConfere.map(docNome).join(", ")} não apareceu na foto do canhoto. Confirmar a entrega assim mesmo?`)) return;
-      if (docs.some(receberNoAto) && !rec && !confirm("Você NÃO marcou que recebeu o valor. Se o cliente não pagou, o certo é registrar Devolução por falta de pagamento. Confirmar a entrega assim mesmo?")) return;
+      if (docs.some(receberNoAto) && !rec && !confirm("Você NÃO marcou que recebeu o valor nem que o comprovante foi enviado no grupo. Se o cliente não pagou, o certo é registrar Devolução por falta de pagamento. Confirmar a entrega assim mesmo?")) return;
       $("#b-ok").disabled = true;
       const foto = await guardarFoto(rotaId, "f-canhoto", (docs.length > 1 ? "parada" : e.nunota) + "-canhoto");
       const extra = fotosTela["f-extra"] ? await guardarFoto(rotaId, "f-extra", e.nunota + "-adicional") : null;
       const pos = await pegarPosicao(), q = agoraISO();
       docs.forEach((d, i) => enfileirar("registrar_entrega", Object.assign({
         p_nunota: d.nunota, p_canhoto: foto.caminho, p_canhoto_leitura: conf.res[d.nunota] || null, p_foto_adicional: d.nunota === e.nunota && extra ? extra.caminho : null,
-        p_pagamento_recebido: receberNoAto(d) ? !!rec : null, p_quando: q
+        p_pagamento_recebido: receberNoAto(d) ? !!rec : null, p_pagamento_forma: receberNoAto(d) ? rec : null, p_quando: q
       }, pos), i === 0 ? [foto].concat(extra ? [extra] : []) : []));
       aviso(docs.length > 1 ? `${docs.length} entregas registradas.` : "Entrega registrada.");
       voltarDepois(rotaId, pid);
@@ -702,8 +711,14 @@
       <label class="opcao"><input type="radio" name="tipo" value="total" id="t-total"><span><b>Devolução total</b><br><span class="sub">Toda a mercadoria volta</span></span></label>
       <label class="opcao"><input type="radio" name="tipo" value="parcial" id="t-parcial"><span><b>Devolução parcial</b><br><span class="sub">Cliente ficou com parte</span></span></label>
       <div id="itens-dev" hidden><h2>Quanto voltou de cada item?</h2><div class="cartao">
-        ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc(i.produto)}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
-        <input type="number" inputmode="decimal" min="0" max="${esc(i.qtd)}" step="any" id="q-${i.sequencia}" data-seq="${i.sequencia}" data-max="${esc(i.qtd)}" placeholder="0"></div>`).join("")}
+        ${e.itens.map(i => {
+          const k = pctPorUn(i), cx = String(i.unidade || "").toUpperCase() === "CX", unNome = cx ? "Caixas" : "Kg";
+          return `<div class="item-dev" data-seq="${i.sequencia}">
+          <label class="nome" for="q-${i.sequencia}">${esc(i.produto)}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}${emPacotes(i.qtd, i)}</span></label>
+          ${k ? `<div class="seg"><label><input type="radio" name="un-${i.sequencia}" value="base" checked><span>${unNome}</span></label><label><input type="radio" name="un-${i.sequencia}" value="pct"><span>Pacotes</span></label></div>` : `<div class="seg"><span class="sub">${unNome}</span></div>`}
+          <input type="number" inputmode="decimal" min="0" step="any" id="q-${i.sequencia}" placeholder="0">
+          <div class="conv sub" id="cv-${i.sequencia}"></div></div>`;
+        }).join("")}
       </div></div>
       ${!e.substitui && e.tipo === "nota" ? `<div id="bloco-refazer" hidden><label class="opcao"><input type="checkbox" id="refazer"><span><b>Logística vai refazer a nota</b><br><span class="sub">A nota é cancelada e sai outra sem os itens recusados. O cliente assina o canhoto da nota nova.</span></span></label></div>` : ""}
       <h2>Motivo</h2>
@@ -714,13 +729,42 @@
       ${campoFoto("f-canhoto", "Toque para fotografar o canhoto")}
       <p id="conf-canhoto" class="sub"></p>
       ${receberNoAto(e) ? `<div id="bloco-rec" hidden><div class="receber">À VISTA: receba o valor do que ficou com o cliente</div>
-        <label class="opcao"><input type="checkbox" id="recebido"><span>Recebi o valor do cliente</span></label></div>` : ""}
+        <label class="opcao"><input type="radio" name="pgto" value="recebido"><span>Recebi o valor do cliente</span></label>
+        <label class="opcao"><input type="radio" name="pgto" value="comprovante_grupo"><span>Comprovante de pagamento enviado no grupo</span></label></div>` : ""}
       <label class="campo" for="obs">Observação (opcional)</label>
       <textarea id="obs" placeholder="Conte o que aconteceu"></textarea>
       <p id="erro" class="erro" hidden></p>
       <button class="btn lar" id="b-ok">Confirmar devolução</button>`;
     const conf = conferidor("conf-canhoto", () => [e]);
     ligarFoto("f-merc"); ligarFoto("f-canhoto", conf.rodar); marcarOpcoes();
+    // quantidade digitada -> unidade do item (CX ou kg), convertendo de pacotes se for o caso
+    function lerDev(i) {
+      const v = Number(String(($("#q-" + i.sequencia) || {}).value || "").replace(",", ".")) || 0;
+      const pct = (($(`input[name="un-${i.sequencia}"]:checked`) || {}).value) === "pct";
+      const k = pctPorUn(i);
+      return { v, pct, base: pct && k ? v / k : v };
+    }
+    function mostrarConv(i) {
+      const el = $("#cv-" + i.sequencia); if (!el) return;
+      const { v, pct, base } = lerDev(i), k = pctPorUn(i), cx = String(i.unidade || "").toUpperCase() === "CX";
+      if (!(v > 0)) { el.textContent = ""; return; }
+      const kgDev = +i.qtd > 0 ? (+i.peso_kg || 0) * base / +i.qtd : 0;
+      const partes = [];
+      if (pct) partes.push(cx ? nf(base, 0, 2) + " CX" : nf(base, 0, 3) + " kg");
+      else if (k) partes.push(nf(base * k, 0, 1) + " pacotes");
+      if (cx) partes.push(nf(kgDev, 0, 1) + " kg");
+      el.textContent = partes.length ? "= " + partes.join(" · ") : "";
+      el.classList.toggle("erro", base > +i.qtd + 1e-6 || (pct && !Number.isInteger(v)));
+    }
+    e.itens.forEach(i => {
+      $("#q-" + i.sequencia).addEventListener("input", () => mostrarConv(i));
+      $$(`input[name="un-${i.sequencia}"]`).forEach(x => x.addEventListener("change", () => {
+        // troca a unidade mantendo a mesma quantidade física
+        const inp = $("#q-" + i.sequencia), v = Number(String(inp.value).replace(",", ".")) || 0, k = pctPorUn(i);
+        if (v > 0 && k) inp.value = String(x.value === "pct" ? Math.round(v * k * 100) / 100 : Math.round(v / k * 1000) / 1000);
+        mostrarConv(i);
+      }));
+    });
     const tipo = () => ($("input[name=tipo]:checked") || {}).value;
     $$("input[name=tipo]").forEach(i => i.addEventListener("change", () => {
       $("#itens-dev").hidden = tipo() !== "parcial";
@@ -743,14 +787,18 @@
       if (!motivo) return falha("Escolha o motivo da devolução.");
       let itens = [];
       if (t === "parcial") {
-        itens = $$("#itens-dev input").map(i => ({ sequencia: Number(i.dataset.seq), qtd_devolvida: Number(String(i.value).replace(",", ".")) || 0, max: Number(i.dataset.max) }));
-        if (itens.some(i => i.qtd_devolvida < 0 || i.qtd_devolvida > i.max)) return falha("A quantidade devolvida não pode ser maior que a que saiu.");
-        itens = itens.filter(i => i.qtd_devolvida > 0).map(({ sequencia, qtd_devolvida }) => ({ sequencia, qtd_devolvida }));
+        const lidos = e.itens.map(i => Object.assign({ i }, lerDev(i)));
+        const ruim = lidos.find(x => x.pct && x.v > 0 && !Number.isInteger(x.v));
+        if (ruim) return falha(`Em pacotes, use número inteiro (${ruim.i.produto}).`);
+        if (lidos.some(x => x.base < 0 || x.base > +x.i.qtd + 1e-6)) return falha("A quantidade devolvida não pode ser maior que a que saiu.");
+        itens = lidos.filter(x => x.base > 0).map(x => ({ sequencia: x.i.sequencia, qtd_devolvida: Math.min(+x.i.qtd, Math.round(x.base * 1e6) / 1e6) }));
         if (!itens.length) return falha("Informe quanto voltou de pelo menos um item.");
         if (!refazer() && !fotosTela["f-canhoto"]) return falha("Na devolução parcial, tire a foto do canhoto.");
       }
       if (!refazer() && fotosTela["f-canhoto"] && conf.res[e.nunota] === "nao_confere" &&
           !confirm(`O número ${docNome(e)} não apareceu na foto do canhoto. Confirmar assim mesmo?`)) return;
+      const pgtoDev = receberNoAto(e) && t === "parcial" && !refazer();
+      const formaDev = ($("input[name=pgto]:checked") || {}).value || null;
       $("#b-ok").disabled = true;
       const fotos = [];
       let canhoto = null, merc = null;
@@ -760,7 +808,7 @@
       enfileirar("registrar_devolucao", Object.assign({
         p_nunota: e.nunota, p_total: t === "total", p_motivo: motivo, p_itens: itens, p_foto: merc, p_canhoto: canhoto,
         p_observacao: $("#obs").value.trim() || null,
-        p_pagamento_recebido: receberNoAto(e) && t === "parcial" && !refazer() ? !!($("#recebido") && $("#recebido").checked) : null,
+        p_pagamento_recebido: pgtoDev ? !!formaDev : null, p_pagamento_forma: pgtoDev ? formaDev : null,
         p_quando: agoraISO(), p_refazer_nota: refazer(),
         p_canhoto_leitura: canhoto ? (conf.res[e.nunota] || null) : null
       }, pos), fotos);
