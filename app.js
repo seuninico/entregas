@@ -372,9 +372,10 @@
   }
   function rota() { const h = decodeURIComponent(location.hash.slice(1)); return h.split("/"); }
   let fotosTela = {}; // fotos escolhidas na tela atual: campo -> Blob
+  let fotosOrig = {}; // a mesma foto em tamanho original (só para a conferência do canhoto)
 
   function desenhar() {
-    fotosTela = {};
+    fotosTela = {}; fotosOrig = {};
     mostrarFaixa();
     if (!sessao) return telaEntrar();
     const [nome, a, b, c] = rota();
@@ -563,7 +564,7 @@
         ${e.observacao ? `<div class="obs">${esc(e.observacao)}</div>` : ""}
         ${e.danfe_arquivo ? `<button class="btn sec b-pdf" data-nunota="${e.nunota}">Ver nota (PDF)</button>` : ""}
         ${e.motivo_devolucao ? `<p><b>Motivo:</b> ${esc(e.motivo_devolucao)}</p>` : ""}
-        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc((i.codprod != null ? i.codprod + " - " : "") + (i.produto || ""))}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
+        <ul class="itens">${e.itens.map(i => `<li><b>${qtdFmt(i.qtd, i.unidade)}</b><span>${esc(i.produto)}${i.qtd_devolvida ? ` <span class="etq lar">devolvido ${qtdFmt(i.qtd_devolvida, i.unidade)}</span>` : ""}</span></li>`).join("")}</ul>
         ${!encerrada(e) && e.situacao !== "aguardando_nota" && !bloqueada ? `<div class="dupla">
             <a class="btn verde" href="#entregue/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Entregue</a>
             <a class="btn lar" href="#devolucao/${encodeURIComponent(rotaId)}/${encodeURIComponent(pid)}/${e.nunota}">Devolução</a></div>` : ""}
@@ -596,11 +597,11 @@
     inp.addEventListener("change", async () => {
       const f = inp.files && inp.files[0]; if (!f) return;
       const blob = await comprimir(f);
-      fotosTela[id] = blob;
+      fotosTela[id] = blob; fotosOrig[id] = f;
       const l = $("#lf-" + id);
       const url = URL.createObjectURL(blob);
       l.querySelector("span").innerHTML = `<img src="${url}" alt="Foto tirada">Tirar outra foto`;
-      if (aoMudar) aoMudar(blob);
+      if (aoMudar) aoMudar(f);
     });
   }
 
@@ -628,7 +629,7 @@
       const falta = docs.filter(d => res[d.nunota] !== "confere");
       if (!falta.length) { el.className = "ok-txt"; el.textContent = "✓ Número conferido na foto: " + docs.map(docNome).join(", "); }
       else if (!r.lido) { el.className = "aviso-txt"; el.textContent = "Não consegui ler a foto. Se ela estiver nítida, pode confirmar; senão, tire outra mais de perto."; }
-      else { el.className = "aviso-txt"; el.textContent = "⚠ Não achei o número " + falta.map(docNome).join(", ") + " nesta foto. Confira se é o canhoto certo. Se for, tire outra foto mais de perto ou confirme assim mesmo."; }
+      else { el.className = "aviso-txt"; el.innerHTML = "⚠ Não achei o número " + esc(falta.map(docNome).join(", ")) + " nesta foto. Confira se é o canhoto certo. Se for, tire outra foto mais de perto, com o número da nota bem nítido, ou confirme assim mesmo." + (r.texto ? `<details class="lido"><summary>O que o celular leu</summary>${esc(r.texto)}</details>` : ""); }
     }
     return { rodar, res, ocupado: () => false };
   }
@@ -665,7 +666,7 @@
     const docsSel = () => [e].concat($$(".outro:checked").map(c => dados.entregas[c.value]));
     const conf = conferidor("conf-canhoto", docsSel);
     ligarFoto("f-canhoto", conf.rodar); ligarFoto("f-extra"); marcarOpcoes();
-    $$(".outro").forEach(c => c.addEventListener("change", () => conf.rodar(fotosTela["f-canhoto"])));
+    $$(".outro").forEach(c => c.addEventListener("change", () => conf.rodar(fotosOrig["f-canhoto"] || fotosTela["f-canhoto"])));
     $("#b-ok").onclick = async () => {
       const err = $("#erro"); err.hidden = true;
       if (!fotosTela["f-canhoto"]) { err.textContent = "Tire a foto do canhoto para confirmar."; err.hidden = false; return; }
@@ -701,7 +702,7 @@
       <label class="opcao"><input type="radio" name="tipo" value="total" id="t-total"><span><b>Devolução total</b><br><span class="sub">Toda a mercadoria volta</span></span></label>
       <label class="opcao"><input type="radio" name="tipo" value="parcial" id="t-parcial"><span><b>Devolução parcial</b><br><span class="sub">Cliente ficou com parte</span></span></label>
       <div id="itens-dev" hidden><h2>Quanto voltou de cada item?</h2><div class="cartao">
-        ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc((i.codprod != null ? i.codprod + " - " : "") + (i.produto || ""))}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
+        ${e.itens.map(i => `<div class="item-dev"><label for="q-${i.sequencia}">${esc(i.produto)}<br><span class="sub">Saiu: ${qtdFmt(i.qtd, i.unidade)}</span></label>
         <input type="number" inputmode="decimal" min="0" max="${esc(i.qtd)}" step="any" id="q-${i.sequencia}" data-seq="${i.sequencia}" data-max="${esc(i.qtd)}" placeholder="0"></div>`).join("")}
       </div></div>
       ${!e.substitui && e.tipo === "nota" ? `<div id="bloco-refazer" hidden><label class="opcao"><input type="checkbox" id="refazer"><span><b>Logística vai refazer a nota</b><br><span class="sub">A nota é cancelada e sai outra sem os itens recusados. O cliente assina o canhoto da nota nova.</span></span></label></div>` : ""}
