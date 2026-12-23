@@ -8,7 +8,7 @@
   const MIN_PARADA = 40;            // rota parada: minutos sem encerrar entrega na mesma cidade
   const CIDADE_SAIDA = "CONTAGEM";  // toda rota sai da Seu Ninico, em Contagem
   const ATUALIZAR_MS = 60000;
-  const VERSAO = "202612211847";
+  const VERSAO = "202612231807";
   // avisa quando há versão nova do painel publicada (o navegador guarda os arquivos por até 10 min)
   async function checarVersao() {
     try {
@@ -167,6 +167,18 @@
   };
   const chipSit = s => { const x = SIT[s] || [s || "—", "c-cinza"]; return `<span class="chip ${x[1]}">${esc(x[0])}</span>`; };
   const ehDevolucao = s => s === "devolvida_total" || s === "devolvida_parcial";
+  // quantidade com unidade (CX ou kg) e o equivalente em pacotes, igual ao app do motorista
+  const pctPorUn = i => {
+    const ppc = +i.pacotes_por_caixa;
+    if (String(i.unidade || "").toUpperCase() === "CX" && ppc > 0) return ppc;
+    return +i.qtd > 0 && +i.qtd_padrao > 0 ? +i.qtd_padrao / +i.qtd : null;
+  };
+  const qtdUn = (q, i, semPct) => {
+    const un = String(i.unidade || "").toUpperCase();
+    const base = un === "KG" ? nf(q, 0, 3) + " kg" : nf(q, 0, 2) + (un ? " " + esc(un) : "");
+    const k = semPct ? null : pctPorUn(i);
+    return base + (k ? ` <span class="pequeno muted">(${nf(q * k, 0, 1)} pct)</span>` : "");
+  };
   const nomeItem = i => (i.codprod != null && i.codprod !== "" ? i.codprod + " - " : "") + (i.produto || "");
   const docNome = e => e.numnota ? "NF " + e.numnota : "Pedido " + e.nunota;
 
@@ -353,7 +365,7 @@
         ${ocs.length ? `<section><h3>Ocorrências</h3><ul class="itens">${ocs.map(o => `<li>${diaHora(o.ocorrido_em)} · ${esc({ devolucao_total: "Devolução total", devolucao_parcial: "Devolução parcial", nao_entregue: "Tentativa sem entrega" }[o.tipo] || o.tipo)}${o.motivo ? " · " + esc(o.motivo) : ""}${o.observacao ? " · " + esc(o.observacao) : ""}</li>`).join("")}</ul></section>` : ""}
         ${fotos.length || e.danfe_arquivo ? `<section><h3>Arquivos</h3><div class="g-fotos">${fotos.map(f => `<button type="button" class="g-foto" data-b="${f[0]}" data-c="${esc(f[1])}"><img alt="" data-src-b="${f[0]}" data-src-c="${esc(f[1])}"><span>${f[2]}</span></button>`).join("")}</div>
           ${e.danfe_arquivo ? `<button type="button" class="btn2" data-b="notas" data-c="${esc(e.danfe_arquivo)}" data-pdf="1" style="margin-top:8px">Abrir nota (PDF)</button>` : ""}</section>` : ""}
-        <section><h3>Itens</h3>${itens.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th><th class="num">Devolvido</th></tr></thead><tbody>${itens.map(t => `<tr><td>${esc(nomeItem(t))}</td><td class="num">${nf(t.qtd, 0, 3)} ${esc(t.unidade || "")}</td><td class="num">${t.peso_kg != null ? kgFmt(t.peso_kg) : "—"}</td><td class="num">${t.qtd_devolvida ? `<b class="laranja">${nf(t.qtd_devolvida, 0, 3)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="pequeno muted">Sem itens.</div>`}</section>
+        <section><h3>Itens</h3>${itens.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th><th class="num">Devolvido</th></tr></thead><tbody>${itens.map(t => `<tr><td>${esc(nomeItem(t))}</td><td class="num">${qtdUn(t.qtd, t)}</td><td class="num">${t.peso_kg != null ? kgFmt(t.peso_kg) : "—"}</td><td class="num">${t.qtd_devolvida ? `<b class="laranja">${qtdUn(t.qtd_devolvida, t)}</b>` : "—"}</td></tr>`).join("")}</tbody></table>` : `<div class="pequeno muted">Sem itens.</div>`}</section>
       </div>
       <div class="g-pe"><button type="button" class="btn2" id="g-ant" ${i === 0 ? "disabled" : ""}>‹ Anterior</button><span class="pequeno muted">${i + 1} de ${lista.length}</span><button type="button" class="btn2" id="g-prox" ${i === lista.length - 1 ? "disabled" : ""}>Próxima ›</button></div>`;
     $("#gaveta").hidden = false;
@@ -1057,12 +1069,12 @@
     // de/ate = datas (AAAA-MM-DD) do encerramento, no fuso de SP
     const ini = new Date(de + "T00:00:00-03:00").toISOString();
     const fim = new Date(new Date(ate + "T00:00:00-03:00").getTime() + 864e5).toISOString();
-    const linhas = await todos(`/rest/v1/itens?select=nunota,sequencia,codprod,produto,qtd,unidade,peso_kg,qtd_devolvida,entregas!inner(nunota,numnota,tipo,situacao,cliente,cod_cliente,cidade,encerrada_em,motivo_devolucao,rota_id,rotas!inner(id,ordemcarga,motorista,cod_motorista,data_inicio))&qtd_devolvida=gt.0&entregas.encerrada_em=gte.${encodeURIComponent(ini)}&entregas.encerrada_em=lt.${encodeURIComponent(fim)}&order=nunota.asc,sequencia.asc`);
+    const linhas = await todos(`/rest/v1/itens?select=nunota,sequencia,codprod,produto,qtd,unidade,qtd_padrao,pacotes_por_caixa,peso_kg,qtd_devolvida,entregas!inner(nunota,numnota,tipo,situacao,cliente,cod_cliente,cidade,encerrada_em,motivo_devolucao,rota_id,rotas!inner(id,ordemcarga,motorista,cod_motorista,data_inicio))&qtd_devolvida=gt.0&entregas.encerrada_em=gte.${encodeURIComponent(ini)}&entregas.encerrada_em=lt.${encodeURIComponent(fim)}&order=nunota.asc,sequencia.asc`);
     return linhas.map(i => {
       const e = i.entregas || {}, r = e.rotas || {};
       const peso = Number(i.qtd) > 0 ? Number(i.peso_kg || 0) * Number(i.qtd_devolvida) / Number(i.qtd) : 0;
       return { data: isoSP(new Date(e.encerrada_em)), quando: e.encerrada_em, rota: r.id || e.rota_id, oc: r.ordemcarga, motorista: r.motorista || "", nunota: i.nunota, doc: docNome(e), numnota: e.numnota, cliente: e.cliente || "", cidade: e.cidade || "",
-        tipo: SIT_DEV[e.situacao] || e.situacao, motivo: e.motivo_devolucao || "", codprod: i.codprod, produto: nomeItem(i), qtd: Number(i.qtd_devolvida), unidade: i.unidade || "", peso };
+        tipo: SIT_DEV[e.situacao] || e.situacao, motivo: e.motivo_devolucao || "", codprod: i.codprod, produto: nomeItem(i), qtd: Number(i.qtd_devolvida), unidade: i.unidade || "", pct: (pctPorUn(i) || 0) * Number(i.qtd_devolvida), peso };
     });
   }
   async function telaDevolucoes(el) {
@@ -1079,8 +1091,8 @@
     lista.sort((a, b) => (b.data || "").localeCompare(a.data || "") || (a.oc - b.oc) || a.cliente.localeCompare(b.cliente));
     const docs = new Set(lista.map(l => l.nunota));
     const pesoT = lista.reduce((s, l) => s + l.peso, 0);
-    const porProd = Object.values(lista.reduce((o, l) => { const k = l.produto + "|" + l.unidade; (o[k] = o[k] || { produto: l.produto, unidade: l.unidade, qtd: 0, peso: 0, n: 0 }); o[k].qtd += l.qtd; o[k].peso += l.peso; o[k].n++; return o; }, {})).sort((a, b) => b.peso - a.peso);
-    const qtdFmt = (q, u) => `${nf(q, 0, 3)} ${esc(u)}`;
+    const porProd = Object.values(lista.reduce((o, l) => { const k = l.produto + "|" + l.unidade; (o[k] = o[k] || { produto: l.produto, unidade: l.unidade, qtd: 0, pct: 0, peso: 0, n: 0 }); o[k].qtd += l.qtd; o[k].pct += l.pct; o[k].peso += l.peso; o[k].n++; return o; }, {})).sort((a, b) => b.peso - a.peso);
+    const qtdFmt = (q, u, pct) => { const kg = String(u).toUpperCase() === "KG"; return (kg ? nf(q, 0, 3) + " kg" : nf(q, 0, 2) + " " + esc(u)) + (pct ? ` <span class="pequeno muted">(${nf(pct, 0, 1)} pct)</span>` : ""); };
     cache.dev = lista;
     el.innerHTML = `
       <div class="topo"><div><div class="kicker">Devoluções</div><h1>Devoluções</h1><p class="sub">Produtos que voltam para a fábrica: devoluções totais, parciais e trocas de nota, pela data em que o motorista registrou</p></div></div>
@@ -1100,11 +1112,11 @@
       <div>
         <div class="cartao" style="margin-bottom:16px"><div class="cartao-cab"><h2>Itens devolvidos</h2><span class="pequeno muted">${dataBR(f.de)} a ${dataBR(f.ate)}</span></div>
           ${lista.length ? `<div class="rolagem"><table class="t" style="min-width:1050px"><thead><tr><th>Data</th><th>OC</th><th>Motorista</th><th>Nota</th><th>Cliente</th><th>Tipo</th><th>Item</th><th class="num">Quantidade</th><th class="num">Peso</th></tr></thead><tbody>
-          ${lista.map(l => `<tr class="clicavel" data-ir="#/rota/${encodeURIComponent(l.rota)}/entrega/${l.nunota}"><td>${dataBR(l.data)}</td><td><a class="oc" href="#/rota/${encodeURIComponent(l.rota)}">${l.oc}</a></td><td>${esc(l.motorista)}</td><td>${esc(l.doc)}</td><td><b>${esc(l.cliente)}</b><div class="pequeno muted">${esc(l.cidade)}</div></td><td><span class="chip ${l.tipo === "Total" ? "c-laranja" : "c-cinza"}">${esc(l.tipo)}</span>${l.motivo ? `<div class="pequeno muted">${esc(l.motivo)}</div>` : ""}</td><td>${esc(l.produto)}</td><td class="num">${qtdFmt(l.qtd, l.unidade)}</td><td class="num">${nf(l.peso, 1, 1)} kg</td></tr>`).join("")}
+          ${lista.map(l => `<tr class="clicavel" data-ir="#/rota/${encodeURIComponent(l.rota)}/entrega/${l.nunota}"><td>${dataBR(l.data)}</td><td><a class="oc" href="#/rota/${encodeURIComponent(l.rota)}">${l.oc}</a></td><td>${esc(l.motorista)}</td><td>${esc(l.doc)}</td><td><b>${esc(l.cliente)}</b><div class="pequeno muted">${esc(l.cidade)}</div></td><td><span class="chip ${l.tipo === "Total" ? "c-laranja" : "c-cinza"}">${esc(l.tipo)}</span>${l.motivo ? `<div class="pequeno muted">${esc(l.motivo)}</div>` : ""}</td><td>${esc(l.produto)}</td><td class="num">${qtdFmt(l.qtd, l.unidade, l.pct)}</td><td class="num">${nf(l.peso, 1, 1)} kg</td></tr>`).join("")}
           </tbody></table></div>` : `<div class="vazio">Nenhuma devolução com esses filtros.</div>`}
         </div>
         <div class="cartao" style="max-width:760px"><div class="cartao-cab"><h2>Resumo por produto</h2><span class="pequeno muted">o que volta</span></div>
-          ${porProd.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th></tr></thead><tbody>${porProd.map(p => `<tr><td>${esc(p.produto)}</td><td class="num">${qtdFmt(p.qtd, p.unidade)}</td><td class="num">${nf(p.peso, 1, 1)} kg</td></tr>`).join("")}
+          ${porProd.length ? `<table class="t"><thead><tr><th>Produto</th><th class="num">Qtd</th><th class="num">Peso</th></tr></thead><tbody>${porProd.map(p => `<tr><td>${esc(p.produto)}</td><td class="num">${qtdFmt(p.qtd, p.unidade, p.pct)}</td><td class="num">${nf(p.peso, 1, 1)} kg</td></tr>`).join("")}
             <tr><td><b>Total</b></td><td></td><td class="num"><b>${nf(pesoT, 1, 1)} kg</b></td></tr></tbody></table>` : `<div class="vazio">—</div>`}
         </div>
       </div>`;
@@ -1118,10 +1130,10 @@
         const ls2 = (await itensDevolvidos(dia, dia)).sort((a, c) => (a.oc - c.oc) || a.cliente.localeCompare(c.cliente) || a.produto.localeCompare(c.produto));
         if (!ls2.length) { aviso("Nenhuma devolução registrada em " + dataBR(dia) + "."); return; }
         const r3 = n => Math.round(n * 1000) / 1000;
-        const linhas = [["Ordem de carga", "Motorista", "Cliente", "Nota", "Item", "Quantidade", "Unidade", "Peso (kg)"]]
-          .concat(ls2.map(l => [l.oc, l.motorista, l.cliente, l.doc, l.produto, r3(l.qtd), l.unidade, r3(l.peso)]))
-          .concat([["Total", "", "", "", "", "", "", r3(ls2.reduce((s, l) => s + l.peso, 0))]]);
-        const blob = gerarXlsx("Devoluções " + dataBR(dia).replace(/\//g, "-"), linhas, { larguras: [15, 32, 36, 14, 40, 12, 10, 12], formatos: ["0", "", "", "", "", "0.000", "", "0.000"], negritoUltima: true });
+        const linhas = [["Ordem de carga", "Motorista", "Cliente", "Nota", "Item", "Quantidade", "Unidade", "Pacotes", "Peso (kg)"]]
+          .concat(ls2.map(l => [l.oc, l.motorista, l.cliente, l.doc, l.produto, r3(l.qtd), l.unidade, l.pct ? r3(l.pct) : "", r3(l.peso)]))
+          .concat([["Total", "", "", "", "", "", "", "", r3(ls2.reduce((s, l) => s + l.peso, 0))]]);
+        const blob = gerarXlsx("Devoluções " + dataBR(dia).replace(/\//g, "-"), linhas, { larguras: [15, 32, 36, 14, 40, 12, 10, 10, 12], formatos: ["0", "", "", "", "", "0.000", "", "0.000", "0.000"], negritoUltima: true });
         const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `devolucoes-${dia}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 3000);
       } catch (e) { aviso("Não gerou a planilha: " + e.message); }
