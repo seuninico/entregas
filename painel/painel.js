@@ -8,7 +8,7 @@
   const MIN_PARADA = 40;            // rota parada: minutos sem encerrar entrega na mesma cidade
   const CIDADE_SAIDA = "CONTAGEM";  // toda rota sai da Seu Ninico, em Contagem
   const ATUALIZAR_MS = 60000;
-  const VERSAO = "202612231807";
+  const VERSAO = "202612241530";
   // avisa quando há versão nova do painel publicada (o navegador guarda os arquivos por até 10 min)
   async function checarVersao() {
     try {
@@ -450,7 +450,9 @@
     el.innerHTML = `
       <div class="topo"><div><div class="kicker">Seu Ninico · Logística própria MG</div><h1>Painel de entregas</h1>
         <p class="sub">${new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit", timeZone: FUSO })} · atualizado às ${horaBR(new Date())} · atualiza sozinho a cada minuto</p></div>
-        <button class="btn2" type="button" id="atualizar">Atualizar agora</button></div>
+        <div class="topo-botoes"><button class="btn2" type="button" id="atualizar">Atualizar agora</button>
+        <button class="btn" type="button" id="carregar-rotas"${carga.ativa ? " disabled" : ""}>${carga.ativa ? "Carregando rotas…" : "Carregar rotas"}</button></div></div>
+      ${htmlCarga()}
       <div class="kpis">
         ${kpi("Rotas do dia", doDia.length, `${(est.em_rota || []).length} em rota · ${(est.concluida || []).length} concluídas · ${(est.a_sair || []).length} a sair`)}
         ${kpi("Entregas encerradas", `${encer} <small>de ${docs}</small>`, `${comCanhoto} com canhoto · ${devs.length} com devolução` + barra(docs ? 100 * encer / docs : 0))}
@@ -479,9 +481,66 @@
       </div>`;
     desenharDesempenho();
     $("#atualizar").onclick = () => rotear(true);
+    $("#carregar-rotas").onclick = carregarRotas;
+    ligarFecharCarga();
     $$(".aba[data-grupo]").forEach(b => b.onclick = () => { grupoDesemp = b.dataset.grupo; $$(".aba[data-grupo]").forEach(x => x.classList.toggle("on", x === b)); desenharDesempenho(); });
     $$("tr[data-rota]").forEach(tr => tr.onclick = ev => { if (ev.target.closest("a")) return; location.hash = "#/rota/" + encodeURIComponent(tr.dataset.rota); });
   }
+  /* ---------- botão "Carregar rotas": pede ao sincronizador do PC da empresa ---------- */
+  // O painel grava um pedido no Supabase; o programa "atendente" no PC da empresa vê o pedido,
+  // roda a sincronização com o Sankhya e devolve ok ou erro. Se o atendente não der sinal de vida,
+  // o painel avisa que a sincronização não pôde rodar.
+  const carga = { ativa: false, msg: null, tipo: "" };
+  const CARGA_SEM_SINAL_S = 60, CARGA_ESPERA_S = 30, CARGA_MAX_S = 6 * 60;
+  function htmlCarga() {
+    if (!carga.msg && !carga.ativa) return '<div id="carga-status" hidden></div>';
+    const cls = carga.ativa ? "carga-info" : carga.tipo === "erro" ? "carga-erro" : "carga-ok";
+    const txt = carga.ativa ? "Carregando rotas do Sankhya… costuma levar menos de um minuto." : carga.msg;
+    return `<div id="carga-status" class="carga ${cls}" role="status"><span>${esc(txt)}</span>${carga.ativa ? "" : '<button type="button" class="lnk" id="carga-fechar">fechar</button>'}</div>`;
+  }
+  function ligarFecharCarga() { const fx = $("#carga-fechar"); if (fx) fx.onclick = () => { carga.msg = null; desenharCarga(); }; }
+  function desenharCarga() {
+    const a = $("#carga-status"); if (a) { a.outerHTML = htmlCarga(); ligarFecharCarga(); }
+    const b = $("#carregar-rotas"); if (b) { b.disabled = carga.ativa; b.textContent = carga.ativa ? "Carregando rotas…" : "Carregar rotas"; }
+  }
+  function fimCarga(tipo, msg) { carga.ativa = false; carga.tipo = tipo; carga.msg = msg; desenharCarga(); }
+  async function carregarRotas() {
+    if (carga.ativa) return;
+    carga.ativa = true; carga.msg = null; desenharCarga();
+    let pedido;
+    try { pedido = await rpc("pedir_carga_rotas"); }
+    catch (e) { fimCarga("erro", "Não foi possível pedir a carga das rotas: " + e.message); return; }
+    const t0 = Date.now(); let falhasRede = 0;
+    while (true) {
+      await new Promise(r => setTimeout(r, 3000));
+      const seg = (Date.now() - t0) / 1000;
+      let p, st;
+      try {
+        [p] = await chamar(`/rest/v1/cargas_sankhya?id=eq.${pedido.id}&select=*`);
+        [st] = await chamar("/rest/v1/sincronizador_status?id=eq.1&select=visto_em,maquina");
+        falhasRede = 0;
+      } catch (e) {
+        if (++falhasRede >= 5) { fimCarga("erro", "Sem conexão com a nuvem para acompanhar a carga. Tente de novo."); return; }
+        continue;
+      }
+      if (!p) { fimCarga("erro", "O pedido de carga não foi encontrado. Tente de novo."); return; }
+      if (p.status === "ok") {
+        const n = `${p.rotas || 0} rotas e ${p.entregas || 0} entregas às ${horaBR(p.terminado_em)}`;
+        fimCarga(p.mensagem ? "erro" : "ok", p.mensagem ? `Rotas carregadas (${n}). Atenção: ${p.mensagem}` : `Rotas carregadas: ${n}.`);
+        rotear(true); return;
+      }
+      if (p.status === "erro") { fimCarga("erro", "A sincronização não conseguiu rodar. " + (p.mensagem || "Veja o log no PC do sincronizador.")); return; }
+      const semSinal = !st || !st.visto_em || (Date.now() - new Date(st.visto_em)) / 1000 > CARGA_SEM_SINAL_S;
+      if (p.status === "pendente" && semSinal && seg > CARGA_ESPERA_S) {
+        fimCarga("erro", "A sincronização não pôde rodar: o sincronizador não está ligado no PC da empresa" +
+          (st && st.visto_em ? ` (último sinal ${diaHora(st.visto_em)})` : "") +
+          '. Abra "Carregar rotas - atendente" nesse PC e clique de novo.');
+        return;
+      }
+      if (seg > CARGA_MAX_S) { fimCarga("erro", "A sincronização está demorando demais. Veja o log no PC do sincronizador e tente de novo."); return; }
+    }
+  }
+
   function desenharDesempenho() {
     const { rotas, ents, ocs } = cache.painel; const alvo = $("#desemp"); if (!alvo) return;
     const conc = rotas.filter(r => r.concluida_em);

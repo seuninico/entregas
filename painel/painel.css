@@ -156,3 +156,7 @@ tr.sel-entrega td{background:#EAF0FC !important}
 
 .nova-versao{position:fixed;left:50%;top:16px;transform:translateX(-50%);z-index:50;background:#14181F;color:#fff;padding:10px 12px 10px 18px;border-radius:10px;display:flex;align-items:center;gap:12px;font-size:14px;box-shadow:0 10px 30px rgba(10,12,16,.3)}
 .nova-versao .btn{height:36px}
+
+.topo-botoes{display:flex;gap:8px;flex-wrap:wrap}
+.carga{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-radius:8px;font-size:14px;margin:0 0 16px}
+.carga-info{background:#E6EEFB;color:#1F4FB8}.carga-ok{background:#E3F1EA;color:#1D6B45}.carga-erro{background:#FCEBDD;color:#A33A06;font-weight:600}
